@@ -132,8 +132,10 @@ pub struct MachineNode {
     pub items: Vec<CfgItemSlot>
     /// Configurable fluid slots (`0..fi` inputs, `fi..fi+fo` outputs).
     pub fluids: Vec<CfgFluidSlot>
-    /// Active recipe index in `RecipeBook.recipes` (`-1` when idle).
+    /// Active recipe index in `RecipeBook.recipes` (`-1` when idle, `ACTIVE_RECIPE_DYN` for live-converted).
     pub active_recipe: i32
+    /// Active live-converted recipe payload when `active_recipe == ACTIVE_RECIPE_DYN`.
+    pub dyn_rec: DynRecipe
     /// EU accumulated toward `recipe_energy`.
     pub used_eu: i64
     /// Total EU of the active recipe.
@@ -241,6 +243,45 @@ pub struct PlayerStats {
     pub got_guidebook: bool
 }
 
+/// Live-converted single-input machine recipe (smelting, stonecutting, or compostable -> plant oil).
+@derive(Copy, Eq)
+pub struct DynRecipe {
+    /// Base EU/t.
+    pub eu: i64
+    /// Duration in ticks at base EU/t.
+    pub duration: i64
+    /// Consumed input item hash (always count 1).
+    pub in_item: u64
+    /// Optional consumed input fluid hash (`0` when none, e.g. lubricant for stonecutting).
+    pub in_fluid: u64
+    /// Consumed input fluid amount in mB.
+    pub in_fluid_amt: i64
+    /// Optional output item stack.
+    pub out_item: MiStack
+    /// Optional output fluid hash (`0` when none, e.g. plant oil).
+    pub out_fluid: u64
+    /// Output fluid amount in mB.
+    pub out_fluid_amt: i64
+}
+
+/// Returns an empty `DynRecipe`.
+@budget(max_heap_allocs: 0)
+pub fn DynRecipe.empty() -> DynRecipe {
+    DynRecipe {
+        eu: 0i64, duration: 0i64, in_item: 0u64, in_fluid: 0u64, in_fluid_amt: 0i64,
+        out_item: MiStack.empty(), out_fluid: 0u64, out_fluid_amt: 0i64,
+    }
+}
+
+/// Deferred world item drop awaiting retry after a failed `WorldWrite.drop_item_ex` (persisted in `MISV` v2).
+@derive(Copy, Eq)
+pub struct PendingDrop {
+    /// Target drop coordinate.
+    pub pos: BlockCoord
+    /// Item stack to spawn.
+    pub stack: MiStack
+}
+
 /// Authoritative world state for Modern Industrialization.
 pub struct MiWorld {
     /// All placed machines (108 types).
@@ -253,6 +294,8 @@ pub struct MiWorld {
     pub specials: Vec<SpecialNode>
     /// Player statistics and first-join guidebook flags.
     pub stats: Vec<PlayerStats>
+    /// Deferred item drops awaiting retry on `on_server_tick` (persisted in `MISV` v2).
+    pub pending_drops: Vec<PendingDrop>
     /// Monotonic revision bumped on any structural/content change.
     pub revision: u64
     /// Monotonic pipe-topology revision (for network/render caching).
@@ -267,6 +310,7 @@ pub fn MiWorld.new() -> MiWorld {
         pipes: Vec.new<PipeBlockNode>(),
         specials: Vec.new<SpecialNode>(),
         stats: Vec.new<PlayerStats>(),
+        pending_drops: Vec.new<PendingDrop>(),
         revision: 0u64,
         pipe_rev: 0u64,
     }
@@ -279,6 +323,7 @@ pub fn MiWorld.clear(mut w: MiWorld) {
     w.pipes.clear()
     w.specials.clear()
     w.stats.clear()
+    w.pending_drops.clear()
     w.revision += 1u64
     w.pipe_rev += 1u64
 }
@@ -348,7 +393,7 @@ pub fn machine_node_new(cat: MiCatalog, pos: BlockCoord, def_idx: u32, facing: u
         eu: 0i64,
         items: move items,
         fluids: move fluids,
-        active_recipe: -1i32, used_eu: 0i64, recipe_eu_total: 0i64, recipe_max_eu: 0i64,
+        active_recipe: -1i32, dyn_rec: DynRecipe.empty(), used_eu: 0i64, recipe_eu_total: 0i64, recipe_max_eu: 0i64,
         eff_ticks: 0i32, max_eff_ticks: 0i32, finished_recipe: false, matches_multiple: false,
         oc_ticks: 0u32,
         temp: 0.0f64, burn_eu_buf: 0i64, burn_item_total: 0i64, steam_buf: [0i64; 4],
@@ -498,7 +543,7 @@ pub fn mach_energy_io(cat: MiCatalog, m: MachineNode, face: u8, cable_tier: u8) 
 /// Inserts up to `amt` into a single `CfgItemSlot` (returns accepted count).
 @budget(max_heap_allocs: 0)
 pub fn slot_insert_item(mut s: CfgItemSlot, ih: u64, meta: u32, amt: u32, max_stack: u32, simulate: bool) -> u32 {
-    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    if ih == 0u64 || amt == 0u32 || meta == META_ID_INVALID { return 0u32 }
     if s.locked && s.lock_hash != ih { return 0u32 }
     if !s.stack.is_empty() && (s.stack.item_hash != ih || s.stack.meta_id != meta) { return 0u32 }
     let lim: u32 = if s.cap < max_stack { s.cap } else { max_stack }
@@ -721,6 +766,7 @@ pub fn mach_toggle_lock_all(mut m: MachineNode) {
 @budget(max_heap_allocs: 0)
 pub fn storage_insert(cat: MiCatalog, mut s: StorageNode, rh: u64, meta: u32, amt: i64, max_stack: u32, simulate: bool) -> i64 {
     if rh == 0u64 || amt <= 0i64 { return 0i64 }
+    if !cat.storages[s.spec_idx.to_u64()].is_tank && meta == META_ID_INVALID { return 0i64 }
     let sp: StorageSpec = cat.storages[s.spec_idx.to_u64()]
     if sp.creative {
         if s.res_hash == 0u64 && !simulate {
@@ -1026,6 +1072,110 @@ priv fn sb_consume_eu(cat: MiCatalog, mut m: MachineNode, is_steam: bool, max_eu
     }
 }
 
+/// Checks or consumes inputs of a live-converted `DynRecipe` on `m`.
+@budget(max_heap_allocs: 0)
+pub fn sb_take_dyn_inputs(mut m: MachineNode, dr: DynRecipe, simulate: bool) -> bool {
+    if dr.eu <= 0i64 || dr.duration <= 0i64 || dr.in_item == 0u64 { return false }
+    let islot: u64 = m.items.len()
+    let i: u64 = 0u64
+    while i < m.items.len() {
+        if m.items[i].can_insert && m.items[i].stack.item_hash == dr.in_item && m.items[i].stack.count >= 1u32 {
+            islot = i
+            break
+        }
+        i += 1u64
+    }
+    if islot >= m.items.len() { return false }
+    let fslot: u64 = m.fluids.len()
+    if dr.in_fluid != 0u64 && dr.in_fluid_amt > 0i64 {
+        let fi: u64 = 0u64
+        while fi < m.fluids.len() {
+            if m.fluids[fi].can_insert && m.fluids[fi].fluid_hash == dr.in_fluid && m.fluids[fi].amount >= dr.in_fluid_amt {
+                fslot = fi
+                break
+            }
+            fi += 1u64
+        }
+        if fslot >= m.fluids.len() { return false }
+    }
+    if !simulate {
+        let st: MiStack = m.items[islot].stack
+        m.items[islot].stack = MiStack.new(st.item_hash, st.meta_id, st.count - 1u32)
+        if dr.in_fluid != 0u64 && dr.in_fluid_amt > 0i64 {
+            let _ = slot_extract_fluid(mut m.fluids[fslot], dr.in_fluid, dr.in_fluid_amt, false)
+        }
+    }
+    true
+}
+
+/// Checks or inserts outputs of a live-converted `DynRecipe` on `m`.
+@budget(max_heap_allocs: 0)
+pub fn sb_put_dyn_outputs(cat: MiCatalog, mut m: MachineNode, dr: DynRecipe, simulate: bool) -> bool {
+    if !dr.out_item.is_empty() {
+        let ms: u32 = cat_max_stack(cat, dr.out_item.item_hash)
+        if mach_insert_output_item(mut m, dr.out_item.item_hash, dr.out_item.meta_id, dr.out_item.count, ms, true) < dr.out_item.count {
+            return false
+        }
+    }
+    if dr.out_fluid != 0u64 && dr.out_fluid_amt > 0i64 {
+        if mach_insert_output_fluid(mut m, dr.out_fluid, dr.out_fluid_amt, true) < dr.out_fluid_amt {
+            return false
+        }
+    }
+    if !simulate {
+        if !dr.out_item.is_empty() {
+            let ms: u32 = cat_max_stack(cat, dr.out_item.item_hash)
+            let _ = mach_insert_output_item(mut m, dr.out_item.item_hash, dr.out_item.meta_id, dr.out_item.count, ms, false)
+        }
+        if dr.out_fluid != 0u64 && dr.out_fluid_amt > 0i64 {
+            let _ = mach_insert_output_fluid(mut m, dr.out_fluid, dr.out_fluid_amt, false)
+        }
+    }
+    true
+}
+
+/// Returns total energy (`eu * duration`, clamped to `>= 1`) for a `DynRecipe`.
+@budget(max_heap_allocs: 0)
+pub fn dyn_recipe_total_eu(dr: DynRecipe) -> i64 {
+    if dr.eu <= 0i64 || dr.duration <= 0i64 { return 1i64 }
+    let max_d: i64 = 0x3FFF_FFFF_FFFF_FFFFi64 / dr.eu
+    if dr.duration > max_d { 0x3FFF_FFFF_FFFF_FFFFi64 } else { dr.eu * dr.duration }
+}
+
+/// Starts a live-converted `DynRecipe` on an idle single-block crafter `m` if it has `>= 1` EU/steam and room.
+@budget(max_heap_allocs: 0)
+pub fn sb_try_start_dyn(cat: MiCatalog, mut m: MachineNode, dr: DynRecipe) -> bool {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    if d.kind != MK_STEAM_CRAFTER && d.kind != MK_ELEC_CRAFTER { return false }
+    if m.active_recipe != -1i32 || m.used_eu != 0i64 || !mach_rs_allowed(m) { return false }
+    let is_steam: bool = d.kind == MK_STEAM_CRAFTER
+    let base_eu: i64 = if is_steam && m.oc_ticks > 0u32 { d.base_eu * 2i64 } else { d.base_eu }
+    let max_eu: i64 = mach_max_recipe_eu(cat, m)
+    let ban_eu: i64 = if is_steam { d.max_eu } else { max_eu }
+    if dr.eu > ban_eu || sb_consume_eu(cat, mut m, is_steam, 1i64, true) != 1i64 { return false }
+    if !sb_take_dyn_inputs(mut m, dr, true) || !sb_put_dyn_outputs(cat, mut m, dr, true) { return false }
+    let _ = sb_take_dyn_inputs(mut m, dr, false)
+    m.active_recipe = ACTIVE_RECIPE_DYN
+    m.dyn_rec = dr
+    m.recipe_eu_total = dyn_recipe_total_eu(dr)
+    m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, dr.eu, m.recipe_eu_total)
+    m.eff_ticks = 0i32
+    // Spend the first tick's energy immediately on the next tick_single_machine call by marking used_eu via 1-EU start?
+    // No: caller invokes sb_try_start_dyn right after tick_single_machine, so consume 1..recipe_max_eu here to keep progress moving.
+    m.recipe_max_eu = crafter_recipe_max_eu(base_eu, max_eu, dr.eu, m.recipe_eu_total, 0i32)
+    let want: i64 = if m.recipe_max_eu < m.recipe_eu_total { m.recipe_max_eu } else { m.recipe_eu_total }
+    let eu_used: i64 = sb_consume_eu(cat, mut m, is_steam, want, false)
+    m.used_eu = eu_used
+    m.active = eu_used > 0i64
+    if m.used_eu >= m.recipe_eu_total {
+        let _ = sb_put_dyn_outputs(cat, mut m, dr, false)
+        m.used_eu = 0i64
+        m.finished_recipe = true
+        if m.eff_ticks < m.max_eff_ticks { m.eff_ticks += 1i32 }
+    }
+    true
+}
+
 /// Ticks one single-block machine (`@budget(max_heap_allocs: 0)`). Returns `true` if state changed.
 @budget(max_heap_allocs: 0)
 pub fn tick_single_machine(
@@ -1043,7 +1193,7 @@ pub fn tick_single_machine(
         if is_steam && m.oc_ticks > 0u32 { m.oc_ticks -= 1u32 }
         if m.finished_recipe {
             m.finished_recipe = false
-            if m.eff_ticks == 0i32 && m.used_eu == 0i64 { m.active_recipe = -1i32 }
+            if m.eff_ticks == 0i32 && m.used_eu == 0i64 { m.active_recipe = -1i32; m.dyn_rec = DynRecipe.empty() }
         }
         let base_eu: i64 = if is_steam && m.oc_ticks > 0u32 { d.base_eu * 2i64 } else { d.base_eu }
         let max_eu: i64 = mach_max_recipe_eu(cat, m)
@@ -1052,7 +1202,16 @@ pub fn tick_single_machine(
 
         if m.used_eu == 0i64 && enabled && sb_consume_eu(cat, mut m, is_steam, 1i64, true) == 1i64 {
             // Try reusing active recipe first (preserves efficiency!).
-            if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
+            if m.active_recipe == ACTIVE_RECIPE_DYN {
+                let dr: DynRecipe = m.dyn_rec
+                if dr.eu <= ban_eu && sb_take_dyn_inputs(mut m, dr, true) && sb_put_dyn_outputs(cat, mut m, dr, true) {
+                    let _ = sb_take_dyn_inputs(mut m, dr, false)
+                    m.recipe_eu_total = dyn_recipe_total_eu(dr)
+                    m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, dr.eu, m.recipe_eu_total)
+                    if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
+                    started = true
+                }
+            } else if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
                 let ar: MachineRecipe = rb.recipes[m.active_recipe.to_u64()]
                 if ar.eu <= ban_eu && sb_take_inputs(rb, mut m, ar, true, mut rng) && sb_put_outputs(cat, rb, mut m, ar, true, mut rng) {
                     let _ = sb_take_inputs(rb, mut m, ar, false, mut rng)
@@ -1090,7 +1249,27 @@ pub fn tick_single_machine(
 
         let eu_used: i64 = 0i64
         let is_act: bool = false
-        if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
+        if m.active_recipe == ACTIVE_RECIPE_DYN {
+            let dr: DynRecipe = m.dyn_rec
+            m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, dr.eu, m.recipe_eu_total)
+            if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
+            if (m.used_eu > 0i64 || started) && enabled {
+                m.recipe_max_eu = crafter_recipe_max_eu(base_eu, max_eu, dr.eu, m.recipe_eu_total, m.eff_ticks)
+                let rem: i64 = m.recipe_eu_total - m.used_eu
+                let want: i64 = if m.recipe_max_eu < rem { m.recipe_max_eu } else { rem }
+                eu_used = sb_consume_eu(cat, mut m, is_steam, want, false)
+                is_act = eu_used > 0i64
+                m.used_eu += eu_used
+                if m.used_eu >= m.recipe_eu_total {
+                    let _ = sb_put_dyn_outputs(cat, mut m, dr, false)
+                    m.used_eu = 0i64
+                    m.finished_recipe = true
+                }
+            } else if m.has_overdrive && !is_steam && enabled {
+                eu_used = sb_consume_eu(cat, mut m, false, m.recipe_max_eu, false)
+                is_act = eu_used > 0i64
+            }
+        } else if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
             let ar: MachineRecipe = rb.recipes[m.active_recipe.to_u64()]
             m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, m.recipe_eu_total)
             if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
@@ -1119,6 +1298,7 @@ pub fn tick_single_machine(
         }
         if !m.finished_recipe && m.eff_ticks == 0i32 && m.used_eu == 0i64 {
             m.active_recipe = -1i32
+            m.dyn_rec = DynRecipe.empty()
             m.recipe_max_eu = 0i64
         }
         let prev_act: bool = m.active
@@ -1145,17 +1325,18 @@ pub fn tick_single_machine(
         }
         if m.burn_eu_buf < max_p && m.items.len() >= 1u64 && !m.items[0u64].stack.is_empty() {
             let st: MiStack = m.items[0u64].stack
-            let ft: u32 = cat_fuel_ticks(cat, st.item_hash)
-            if ft > 0u32 && st.item_hash != cat.h_lava_bucket {
+            let ft: u32 = if st.item_hash == cat.h_lava_bucket { 20000u32 } else { cat_fuel_ticks(cat, st.item_hash) }
+            let rem_h: u64 = cat_fuel_remainder(cat, st.item_hash)
+            if ft > 0u32 && rem_h == 0u64 {
                 let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK
                 m.burn_eu_buf += tot
                 m.burn_item_total = tot
                 m.items[0u64].stack = MiStack.new(st.item_hash, st.meta_id, st.count - 1u32)
-            } else if st.item_hash == cat.h_lava_bucket && st.count == 1u32 {
-                let tot: i64 = 20000i64 * EU_PER_BURN_TICK
+            } else if ft > 0u32 && rem_h != 0u64 && st.count == 1u32 {
+                let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK
                 m.burn_eu_buf += tot
                 m.burn_item_total = tot
-                m.items[0u64].stack = MiStack.new(cat.h_bucket, 0u32, 1u32)
+                m.items[0u64].stack = MiStack.new(rem_h, 0u32, 1u32)
             }
         }
         let prev: bool = m.active
@@ -1584,12 +1765,18 @@ pub fn tick_multiblock(cat: MiCatalog, rb: RecipeBook, cfg: MiConfig, mut w: MiW
                     let s: u64 = 0u64
                     while s < w.machines[hi].items.len() && w.machines[ci].burn_eu_buf < max_p {
                         let st: MiStack = w.machines[hi].items[s].stack
-                        let ft: u32 = cat_fuel_ticks(cat, st.item_hash)
-                        if ft > 0u32 && st.item_hash != cat.h_lava_bucket {
+                        let ft: u32 = if st.item_hash == cat.h_lava_bucket { 20000u32 } else { cat_fuel_ticks(cat, st.item_hash) }
+                        let rem_h: u64 = cat_fuel_remainder(cat, st.item_hash)
+                        if ft > 0u32 && rem_h == 0u64 {
                             let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK * 2i64
                             w.machines[ci].burn_eu_buf += tot
                             w.machines[ci].burn_item_total = tot
                             w.machines[hi].items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - 1u32)
+                        } else if ft > 0u32 && rem_h != 0u64 && st.count == 1u32 {
+                            let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK * 2i64
+                            w.machines[ci].burn_eu_buf += tot
+                            w.machines[ci].burn_item_total = tot
+                            w.machines[hi].items[s].stack = MiStack.new(rem_h, 0u32, 1u32)
                         }
                         s += 1u64
                     }

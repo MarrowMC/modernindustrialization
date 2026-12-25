@@ -241,7 +241,10 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
             content.STATE_WATERLOGGED, 0x808080FFu32),
     )
     let _: bool = b.set_block_sound(MI_NS, "pipe", .Metal)
-    // Enclosing 3-slot pipe bundle box (4..12 px); exact per-position 21-AABB shape is tracked in GAP-MI-01.
+    let pbx: content.BlockExtras = content.block_extras_default()
+    pbx.flags = content.MBLX_DYNAMIC_SHAPE
+    let _: bool = b.set_block_extras(MI_NS, "pipe", pbx)
+    // Fallback enclosing box before per-position multi-AABB shape is pushed via WorldWrite.set_block_shape.
     let pipe_box: [content.QuarterBox; 1] = [qbox(3u8, 3u8, 3u8, 13u8, 13u8, 13u8)]
     set_shape_all(mut b, "pipe", pipe_box)
 
@@ -432,6 +435,9 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     b.add_item_in_tab(MI_NS, "steel_upgrade", mk_item(64u16, 0u32, content.ITEM_UPGRADE, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
     b.add_item_in_tab(MI_NS, "config_card", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
     b.add_item_in_tab(MI_NS, "wax", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
+    let wax_e2: content.ItemExt2Spec = content.item_ext2_empty()
+    wax_e2.block_transformer_id = "minecraft:honeycomb"
+    b.set_item_ext2(MI_NS, "wax", wax_e2)
     b.add_item_in_tab(MI_NS, "guidebook", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
     let gb_ex: content.ItemExtras = content.item_extras_empty()
     gb_ex.fuel_burn_ticks = 300u32
@@ -443,45 +449,53 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     ir_food.saturation = 1.0f32
     b.add_item_in_tab(MI_NS, "mixed_ingot_iridium", ir_food, MI_NS, MI_TAB_PATH)
 
-    // Steam Mining Drill (ITEM_NO_ANVIL; rename-only allow tracked in GAP-SW-07; dynamic speed in GAP-MI-02).
-    let sd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    // Steam Mining Drill (diamond tier, 4.0 base 3x3 speed scaled dynamically via TRAIT_STAT_BREAK_SPEED_MULT
+    // and player_set_break_speed_mult; NO_BREAK_RESET keeps progress on MCP1 updates; anvil rename allowed
+    // while item_set_enchant_filter blocks enchanting/combining).
+    let sd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_UNCOMMON, 0u32)
     sd.attack_dmg = 5.0f32
     sd.attack_speed = -2.8f32
-    sd.mining_speed = 6.0f32
-    sd.harvest_tier = 2u8
+    sd.mining_speed = 4.0f32
+    sd.harvest_tier = 3u8
     b.add_item_in_tab(MI_NS, "steam_mining_drill", sd, MI_NS, MI_TAB_PATH)
     let sd_ex: content.ItemExtras = content.item_extras_empty()
-    sd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    sd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_NO_BREAK_RESET | content.MITX_FLAG_HAS_TOOL_DAMAGE
     sd_ex.tool_damage_per_block = 0u8
     sd_ex.mineable_tag = "modern_industrialization:mineable/drill".clone()
     let _: bool = b.set_item_extras(MI_NS, "steam_mining_drill", sd_ex)
     set_bar(mut b, "steam_mining_drill", KEY_WATER, "", "", STEAM_DRILL_MAX_WATER.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, 0x3F76E4u32)
 
-    // Diesel Mining Drill & Diesel Chainsaw.
-    let dd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    // Diesel Mining Drill & Diesel Chainsaw (netherite tier, dynamic 1 + eu/8 speed scaled from 20.0 base).
+    let dd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_UNCOMMON, 0u32)
     dd.attack_dmg = 7.0f32
     dd.attack_speed = -2.8f32
     dd.mining_speed = 20.0f32
     dd.harvest_tier = 4u8
     b.add_item_in_tab(MI_NS, "diesel_mining_drill", dd, MI_NS, MI_TAB_PATH)
     let dd_ex: content.ItemExtras = content.item_extras_empty()
-    dd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    dd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_NO_BREAK_RESET | content.MITX_FLAG_HAS_TOOL_DAMAGE
     dd_ex.tool_damage_per_block = 0u8
     dd_ex.mineable_tag = "modern_industrialization:mineable/drill".clone()
     let _: bool = b.set_item_extras(MI_NS, "diesel_mining_drill", dd_ex)
+    let dd_e2: content.ItemExt2Spec = content.item_ext2_empty()
+    dd_e2.block_transformer_id = "minecraft:shovel"
+    b.set_item_ext2(MI_NS, "diesel_mining_drill", dd_e2)
     set_bar(mut b, "diesel_mining_drill", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_TOOL_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
 
-    let dc: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    let dc: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_UNCOMMON, 0u32)
     dc.attack_dmg = 12.0f32
     dc.attack_speed = -2.4f32
     dc.mining_speed = 20.0f32
     dc.harvest_tier = 4u8
     b.add_item_in_tab(MI_NS, "diesel_chainsaw", dc, MI_NS, MI_TAB_PATH)
     let dc_ex: content.ItemExtras = content.item_extras_empty()
-    dc_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    dc_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_NO_BREAK_RESET | content.MITX_FLAG_HAS_TOOL_DAMAGE
     dc_ex.tool_damage_per_block = 0u8
     dc_ex.mineable_tag = "modern_industrialization:mineable/chainsaw".clone()
     let _: bool = b.set_item_extras(MI_NS, "diesel_chainsaw", dc_ex)
+    let dc_e2: content.ItemExt2Spec = content.item_ext2_empty()
+    dc_e2.block_transformer_id = "minecraft:axe"
+    b.set_item_ext2(MI_NS, "diesel_chainsaw", dc_e2)
     set_bar(mut b, "diesel_chainsaw", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_TOOL_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
 
     // Portable Storage Unit.
@@ -494,7 +508,7 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     // Armor sets (Rubber, Diesel Jetpack, GraviChestPlate, Quantum).
     add_armor(mut b, "rubber_helmet", content.ARMOR_HEAD, 400u32, 1.0f32, 10u16, content.RARITY_COMMON, "modern_industrialization:rubber", "modern_industrialization:rubber_sheet", false)
     add_armor(mut b, "rubber_boots", content.ARMOR_FEET, 400u32, 1.0f32, 10u16, content.RARITY_COMMON, "modern_industrialization:rubber", "modern_industrialization:rubber_sheet", false)
-    add_armor(mut b, "diesel_jetpack", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_COMMON, "modern_industrialization:diesel_jetpack", "", true)
+    add_armor(mut b, "diesel_jetpack", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_UNCOMMON, "modern_industrialization:diesel_jetpack", "", true)
     set_bar(mut b, "diesel_jetpack", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_JETPACK_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
     add_armor(mut b, "gravichestplate", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_RARE, "modern_industrialization:gravichestplate", "", true)
     set_bar(mut b, "gravichestplate", KEY_ENERGY, "", "", GRAVI_ENERGY_CAP.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, 0xFF3333u32)
@@ -529,6 +543,16 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
     b.add_criterion_trigger(MI_NS, "used_steel_upgrade")
     b.add_criterion_trigger(MI_NS, "built_multiblock")
     b.add_criterion_trigger(MI_NS, "overlapping_recipes")
+
+    // 13. Industrialist villager PoiType (forge_hammer) and VillagerProfession (5 data-driven TradeSet levels).
+    b.add_poi_type(MI_NS, "industrialist", "modern_industrialization:forge_hammer", 1u16, 1u16)
+    b.add_villager_profession(
+        MI_NS, "industrialist",
+        "modern_industrialization:industrialist",
+        "minecraft:entity.villager.work_toolsmith",
+        "entity.minecraft.villager.modern_industrialization.industrialist",
+        "1=modern_industrialization:industrialist/level_1,2=modern_industrialization:industrialist/level_2,3=modern_industrialization:industrialist/level_3,4=modern_industrialization:industrialist/level_4,5=modern_industrialization:industrialist/level_5",
+    )
 }
 
 /// Builds the standalone BLAKE3-sealed `MCNT` content pack bytes for unit tests.

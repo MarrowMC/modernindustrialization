@@ -478,3 +478,124 @@ test "simhost lifecycle, tank MCP1, steel upgrade, and save/load zero ghost scre
         on_shutdown()
     }
 }
+
+test "MPOI/MVPR industrialist, MBLX_DYNAMIC_SHAPE, and MITX_FLAG_NO_BREAK_RESET registered" {
+    let raw: Vec<u8> = build_content_defs()
+    let .Ok(v) = content.ContentPackView.open(raw.view_of()) else { assert false; return }
+    assert v.poi_type_count() == 1u32
+    assert v.villager_prof_count() == 1u32
+    assert v.item_ext2_count() == 3u32
+    let dyn_cnt: u32 = 0u32
+    let bi: u32 = 0u32
+    while bi < v.count(content.TBL_BLOCK) {
+        if v.block_extras(raw.view_of(), bi) is .Some(bx) {
+            if (bx.flags & content.MBLX_DYNAMIC_SHAPE) != 0u32 { dyn_cnt += 1u32 }
+        }
+        bi += 1u32
+    }
+    assert dyn_cnt == 1u32
+    let nbr_cnt: u32 = 0u32
+    let ii: u32 = 0u32
+    while ii < v.count(content.TBL_ITEM) {
+        if v.item_extras(raw.view_of(), ii) is .Some(ix) {
+            if (ix.flags & content.MITX_FLAG_NO_BREAK_RESET) != 0u32 { nbr_cnt += 1u32 }
+        }
+        ii += 1u32
+    }
+    assert nbr_cnt == 3u32
+}
+
+test "pipe_build_shape stays <= 27 boxes with full 3-in-1 6-way collars and raycast picks exact slot" {
+    let cat: MiCatalog = build_catalog()
+    let p: PipeBlockNode = PipeBlockNode.new(BlockCoord.new(0i32, 0i32, 64i32, 0i32))
+    assert pipe_add_type(mut p, 0u8) == .Some(1u64)
+    assert pipe_add_type(mut p, 17u8) == .Some(0u64)
+    assert pipe_add_type(mut p, 34u8) == .Some(2u64)
+    let s: u64 = 0u64
+    while s < 3u64 {
+        let f: u64 = 0u64
+        while f < 6u64 {
+            p.slots[s].conns[f].mode = PC_IN_OUT
+            f += 1u64
+        }
+        s += 1u64
+    }
+    let z: content.QuarterBox = content.QuarterBox { min_x: 0i16, min_y: 0i16, min_z: 0i16, max_x: 1i16, max_y: 1i16, max_z: 1i16 }
+    let out: [content.QuarterBox; 32] = [z; 32]
+    let n: u64 = pipe_build_shape(p, mut out)
+    assert n == 27u64
+    assert n <= marrow.DYN_SHAPE_MAX_BOXES
+    let i: u64 = 0u64
+    while i < n {
+        let b: content.QuarterBox = out[i]
+        assert b.min_x >= 0i16 && b.min_y >= 0i16 && b.min_z >= 0i16
+        assert b.max_x <= 64i16 && b.max_y <= 64i16 && b.max_z <= 64i16
+        assert b.min_x < b.max_x && b.min_y < b.max_y && b.min_z < b.max_z
+        i += 1u64
+    }
+    assert pipe_default_pick_hash(cat, p) == cat.pipes[0u64].hash
+    // Ray aimed straight at slot 0 center (0.3125, 0.3125) from +Z hits slot 0.
+    let .Some((hs0, _t0)) = pipe_raycast_slot(p, 0.3125f64, 0.3125f64, 2.0f64, 0.0f64, 0.0f64, -1.0f64) else { assert false; return }
+    assert hs0 == 0u64
+    // Ray aimed straight at slot 2 center (0.6875, 0.6875) from +Z hits slot 2.
+    let .Some((hs2, _t2)) = pipe_raycast_slot(p, 0.6875f64, 0.6875f64, 2.0f64, 0.0f64, 0.0f64, -1.0f64) else { assert false; return }
+    assert hs2 == 2u64
+    // Point on slot 0's east arm picks (0, DIR_EAST).
+    let .Some((ps, pf)) = pipe_pick_part(p, 0.9f64, 0.3125f64, 0.3125f64) else { assert false; return }
+    assert ps == 0u64 && pf == DIR_EAST
+}
+
+test "DynRecipe, MISV v2 pending_drops, jetpack_step_vel, and mi_tool_break_mult" {
+    let cat: MiCatalog = build_catalog()
+    let rb: RecipeBook = build_recipe_book()
+    let cfg: MiConfig = MiConfig.defaults()
+    let rng: prim.SplitMix64 = prim.SplitMix64.new(42u64)
+
+    // Tool break-speed multipliers match upstream SteamDrillItem and DieselToolItem.
+    assert mi_tool_break_mult(true, false, true, 0i64) == 0.0f32
+    assert mi_tool_break_mult(true, true, true, 0i64) == 1.0f32
+    assert mi_tool_break_mult(true, true, false, 0i64) == 4.0f32
+    assert mi_tool_break_mult(false, false, false, 0i64) == 0.05f32
+    // Diesel 400 EU/mB -> 1 + 400/8 = 51.0 -> 51/20 = 2.55.
+    let dm: f32 = mi_tool_break_mult(false, true, false, 400i64)
+    assert dm > 2.54f32 && dm < 2.56f32
+
+    // Jetpack vertical boost with 400 EU/mB -> max_speed = sqrt(2) ~ 1.414, +0.25/tick.
+    let (_vx, vy, _vz, ch) = jetpack_step_vel(400i64, 0.0f64, 0.0f64, 0.0f64, 0.0f32, 0.0f32, false)
+    assert ch && vy > 0.24f32 && vy < 0.26f32
+
+    // META_ID_INVALID rejected by MiStack.new.
+    assert MiStack.new(mc_hash("stone"), META_ID_INVALID, 4u32).is_empty()
+
+    // Dynamic cutting-machine recipe (stone + 1 mB lubricant -> 2 stone_slab) + MISV v2 round-trip + pending_drops.
+    let .Some(cdi) = cat_find_machine(cat, mi_hash("electric_cutting_machine")) else { assert false; return }
+    let m: MachineNode = machine_node_new(cat, BlockCoord.new(0i32, 1i32, 64i32, 1i32), cdi, DIR_SOUTH, 1u32)
+    m.eu = 10000i64
+    assert mach_insert_item(mut m, mc_hash("stone"), 0u32, 2u32, 64u32, false) == 2u32
+    assert mach_insert_fluid(mut m, cat.h_lubricant, 10i64, false) == 10i64
+    let dr: DynRecipe = DynRecipe {
+        eu: 2i64, duration: 200i64, in_item: mc_hash("stone"),
+        in_fluid: cat.h_lubricant, in_fluid_amt: 1i64,
+        out_item: MiStack.new(mc_hash("stone_slab"), 0u32, 2u32),
+        out_fluid: 0u64, out_fluid_amt: 0i64,
+    }
+    assert sb_try_start_dyn(cat, mut m, dr)
+    assert m.active_recipe == ACTIVE_RECIPE_DYN
+    assert m.items[0u64].stack.count == 1u32
+    assert m.fluids[0u64].amount == 9i64
+
+    let w: MiWorld = MiWorld.new()
+    w.machines.push(move m)
+    w.pending_drops.push(PendingDrop { pos: BlockCoord.new(0i32, 0i32, 64i32, 0i32), stack: MiStack.new(mc_hash("diamond"), 0u32, 3u32) })
+    let blob: Vec<u8> = encode_world_save(cat, w, Vec.new<(u32, Vec<u8>)>())
+    let .Some((w2, _ms)) = decode_world_save(cat, rb, blob.view_of()) else { assert false; return }
+    assert w2.pending_drops.len() == 1u64 && w2.pending_drops[0u64].stack.count == 3u32
+    assert w2.machines[0u64].active_recipe == ACTIVE_RECIPE_DYN
+    let t: u32 = 0u32
+    while t < 210u32 {
+        let _ = tick_single_machine(cat, rb, cfg, mut w2.machines[0u64], mut rng)
+        t += 1u32
+    }
+    assert w2.machines[0u64].items[1u64].stack.item_hash == mc_hash("stone_slab")
+    assert w2.machines[0u64].items[1u64].stack.count >= 2u32
+}

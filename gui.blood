@@ -688,7 +688,7 @@ pub fn render_container_screen(
                 let efr: f32 = if m.max_eff_ticks > 0i32 { m.eff_ticks.to_f32() / m.max_eff_ticks.to_f32() } else { 0.0f32 }
                 g_draw_progress(effr.x, effr.y, effr.w, effr.h, efr, 0x0EA5_E9FFu32)
                 if marrow.Ui.hit_test(effr) {
-                    let cur_eu: i64 = if m.active_recipe >= 0i32 { m.recipe_max_eu } else { 0i64 }
+                    let cur_eu: i64 = if m.active_recipe != -1i32 { m.recipe_max_eu } else { 0i64 }
                     let max_eu: i64 = mach_max_recipe_eu(cat, m)
                     tip.push(("Efficiency: ${m.eff_ticks} / ${m.max_eff_ticks}", 0x38BD_F8FFu32))
                     tip.push(("Current: ${cur_eu} EU/t  Max: ${max_eu} EU/t", 0xCCCC_CCFFu32))
@@ -1042,6 +1042,16 @@ pub fn emit_item_tooltip(cat: MiCatalog, cfg: MiConfig, ctx: marrow.TooltipConte
             } else {
                 let _ = marrow.Ui.tooltip_add_line("Stored: ${id.amount} (cap ${sp.cap} stacks)", gray, 0u8)
             }
+            if id.item_hash != 0u64 && id.meta_id != META_ID_INVALID && (id.amount > 0i64 || sp.creative) {
+                let tb: marrow.TooltipCmdBuilder = marrow.tooltip_cmd_builder_new()
+                let _ = marrow.tooltip_cmd_fill(mut tb, 0i32, 0i32, 18u16, 18u16, 0x3737_37FFu32)
+                let _ = marrow.tooltip_cmd_fill(mut tb, 1i32, 1i32, 17u16, 17u16, 0xFFFF_FFFFu32)
+                let _ = marrow.tooltip_cmd_fill(mut tb, 1i32, 1i32, 16u16, 16u16, 0x8B8B_8BFFu32)
+                let lbl: str = if sp.creative { "INF" } else { fmt_compact(id.amount) }
+                let _ = marrow.tooltip_cmd_item_labeled(mut tb, 1i32, 1i32, id.item_hash, id.meta_id, 1u32, false, "")
+                let _ = marrow.tooltip_cmd_text(mut tb, 22i32, 5i32, 1.0f32, 0xFFCE_54FFu32, 0u8, "x ${lbl}")
+                let _ = marrow.Ui.tooltip_add_component(72u16, 20u16, tb.buf.view_of())
+            }
         }
         return
     }
@@ -1088,7 +1098,7 @@ pub fn emit_item_tooltip(cat: MiCatalog, cfg: MiConfig, ctx: marrow.TooltipConte
             let on: bool = comp_read_u32(mid, cat.c_activated) != 0u32
             let _ = marrow.Ui.tooltip_add_line(if on { "Flight: ON (V)" } else { "Flight: OFF (V)" }, gray, 0u8)
         } else {
-            let st: bool = comp_read_u32(mid, cat.c_silk_touch) != 0u32
+            let st: bool = (comp_read_u32_opt(mid, cat.c_silk_touch) ?? 1u32) != 0u32
             let _ = marrow.Ui.tooltip_add_line(if st { "Mode: Silk Touch" } else { "Mode: Fortune III" }, gray, 0u8)
         }
     } else if h == cat.h_gravichestplate {
@@ -1124,6 +1134,12 @@ pub fn emit_item_tooltip(cat: MiCatalog, cfg: MiConfig, ctx: marrow.TooltipConte
     }
     if cfg.fuel_tooltips {
         let ft: u32 = cat_fuel_ticks(cat, h)
+        if ft == 0u32 && mid != META_ID_INVALID {
+            let empty_rep: [u64; 0] = []
+            if marrow.WorldRead.item_craft_props(h, mid, mut empty_rep) is .Some(cp) {
+                ft = cp.fuel_burn_ticks
+            }
+        }
         if ft > 0u32 {
             let eu: i64 = ft.to_i64() * EU_PER_BURN_TICK
             let _ = marrow.Ui.tooltip_add_line("Fuel: ${fmt_compact(eu)} EU", gray, 0u8)

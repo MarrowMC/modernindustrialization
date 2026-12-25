@@ -1,0 +1,12 @@
+{
+  "wants": {
+    "id": "minecraft:emerald",
+    "count": 8
+  },
+  "gives": {
+    "id": "modern_industrialization:steel_hammer"
+  },
+  "max_uses": 12,
+  "reputation_discount": 0.05,
+  "xp": 10
+}

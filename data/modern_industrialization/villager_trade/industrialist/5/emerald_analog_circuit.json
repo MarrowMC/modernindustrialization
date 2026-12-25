@@ -1,0 +1,12 @@
+{
+  "wants": {
+    "id": "minecraft:emerald",
+    "count": 12
+  },
+  "gives": {
+    "id": "modern_industrialization:analog_circuit"
+  },
+  "max_uses": 12,
+  "reputation_discount": 0.05,
+  "xp": 20
+}

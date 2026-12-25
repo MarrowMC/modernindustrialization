@@ -142,6 +142,10 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
             return false
         }
         if req.op == marrow.PORT_IO_OP_INSERT {
+            if req.resource_hash == 0u64 || req.meta_id == META_ID_INVALID {
+                let _ = marrow.port_io_reply_amount(0i64)
+                return false
+            }
             let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 65536i64 { 65536u32 } else { req.amount.to_u32() }
             let moved: u32 = if world_find_machine(w, pos) is .Some(mi) {
                 let ms: u32 = pb_max_stack(cat, req.resource_hash, req.meta_id)
@@ -157,6 +161,10 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
             return !req.simulate && moved > 0u32
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
+            if req.meta_id == META_ID_INVALID {
+                let _ = marrow.port_io_reply_amount(0i64)
+                return false
+            }
             let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 65536i64 { 65536u32 } else { req.amount.to_u32() }
             let got: MiStack = world_extract_item_at(cat, mut w, pos, req.resource_hash, req.meta_id, amt, req.simulate)
             let _ = marrow.port_io_reply_amount(got.count.to_i64())
@@ -280,11 +288,11 @@ pub fn pb_has_external(w: MiWorld, pos: BlockCoord, face: u8, domain: u64) -> bo
 
 /// Inserts an item into an external `PortBus` endpoint (e.g. `functionalstorage` / `storagedrawers`) or vanilla container.
 pub fn pb_ext_insert_item(pos: BlockCoord, face: u8, ih: u64, meta: u32, amt: u32) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
-    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    if ih == 0u64 || amt == 0u32 || meta == META_ID_INVALID { return 0u32 }
     let g0: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_ITEM, ih, meta, amt.to_i64(), false)
-    if g0 > 0i64 { return g0.to_u32() }
+    if g0 > 0i64 { return if g0 > amt.to_i64() { amt } else { g0.to_u32() } }
     let g1: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, ih, meta, amt.to_i64(), false)
-    if g1 > 0i64 { return g1.to_u32() }
+    if g1 > 0i64 { return if g1 > amt.to_i64() { amt } else { g1.to_u32() } }
     let sc: u32 = marrow.WorldRead.port_slot_count(pos.dim, pos.x, pos.y, pos.z, face)
     if sc == 0u32 { return 0u32 }
     let rem: u32 = amt

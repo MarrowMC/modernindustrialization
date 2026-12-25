@@ -6,8 +6,10 @@ namespace modernindustrialization
 
 /// `MISV` v1 save magic (`"MISV"` LE).
 pub const MISV_MAGIC: u32 = 0x5653_494Du32
-/// `MISV` format version.
-pub const MISV_VERSION: u32 = 1u32
+/// Legacy `MISV` v1 format version (still accepted on load).
+pub const MISV_VERSION_V1: u32 = 1u32
+/// Current `MISV` format version (adds `DynRecipe` and `pending_drops`).
+pub const MISV_VERSION: u32 = 2u32
 /// Upper bound on saved machines/storages/pipes/specials to prevent OOM on corrupt blobs.
 priv const SAVE_MAX_NODES: u64 = 65_536u64
 /// Upper bound on saved external `MCP1` entries.
@@ -323,7 +325,7 @@ priv fn rd_coord(src: [u8], mut r: Rd) -> BlockCoord {
 }
 priv fn rd_stack(src: [u8], mut r: Rd) -> MiStack {
     let h: u64 = rd_u64(src, mut r); let m: u32 = rd_u32(src, mut r); let c: u32 = rd_u32(src, mut r)
-    if c > 65536u32 { r.ok = false; return MiStack.empty() }
+    if c > 65536u32 || (c > 0u32 && m == META_ID_INVALID) { r.ok = false; return MiStack.empty() }
     MiStack.new(h, m, c)
 }
 priv fn rd_milli(src: [u8], mut r: Rd) -> f64 {
@@ -331,8 +333,14 @@ priv fn rd_milli(src: [u8], mut r: Rd) -> f64 {
     if u > 1_000_000_000_000_000u64 { 0.0f64 } else { u.to_f64() * 0.001f64 }
 }
 
-/// Encodes `w` (and exported `MCP1` `metas`) into a `MISV` v1 byte vector.
+/// Encodes `w` (and exported `MCP1` `metas`) into a `MISV` v2 byte vector.
 pub fn encode_world_save(cat: MiCatalog, w: MiWorld, metas: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+    let empty: [PendingDrop; 0] = []
+    encode_world_save_ex(cat, w, metas, empty)
+}
+
+/// Encodes `w`, exported `MCP1` `metas`, and optional in-flight `extra_drops` (e.g. open-screen cursor) into `MISV` v2.
+pub fn encode_world_save_ex(cat: MiCatalog, w: MiWorld, metas: Vec<(u32, Vec<u8>)>, extra_drops: [PendingDrop]) -> Vec<u8> {
     let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
     b.push_u32_le(MISV_MAGIC)
     b.push_u32_le(MISV_VERSION)
@@ -358,6 +366,16 @@ pub fn encode_world_save(cat: MiCatalog, w: MiWorld, metas: Vec<(u32, Vec<u8>)>)
         wb_stack(mut b, m.upgrade)
         wb_i64(mut b, m.eu)
         wb_i32(mut b, m.active_recipe)
+        if m.active_recipe == ACTIVE_RECIPE_DYN {
+            wb_i64(mut b, m.dyn_rec.eu)
+            wb_i64(mut b, m.dyn_rec.duration)
+            b.push_u64_le(m.dyn_rec.in_item)
+            b.push_u64_le(m.dyn_rec.in_fluid)
+            wb_i64(mut b, m.dyn_rec.in_fluid_amt)
+            wb_stack(mut b, m.dyn_rec.out_item)
+            b.push_u64_le(m.dyn_rec.out_fluid)
+            wb_i64(mut b, m.dyn_rec.out_fluid_amt)
+        }
         wb_i64(mut b, m.used_eu)
         wb_i64(mut b, m.recipe_eu_total)
         wb_i64(mut b, m.recipe_max_eu)
@@ -484,14 +502,47 @@ pub fn encode_world_save(cat: MiCatalog, w: MiWorld, metas: Vec<(u32, Vec<u8>)>)
         i += 1u64
     }
 
+    // Deferred pending drops (MISV v2).
+    let pd_cnt: u64 = 0u64
+    i = 0u64
+    while i < w.pending_drops.len() && pd_cnt < SAVE_MAX_NODES {
+        if !w.pending_drops[i].stack.is_empty() && w.pending_drops[i].stack.meta_id != META_ID_INVALID { pd_cnt += 1u64 }
+        i += 1u64
+    }
+    let ei: u64 = 0u64
+    while ei < extra_drops.len() && pd_cnt < SAVE_MAX_NODES {
+        if !extra_drops[ei].stack.is_empty() && extra_drops[ei].stack.meta_id != META_ID_INVALID { pd_cnt += 1u64 }
+        ei += 1u64
+    }
+    b.push_u32_le(pd_cnt.to_u32())
+    let pd_w: u64 = 0u64
+    i = 0u64
+    while i < w.pending_drops.len() && pd_w < pd_cnt {
+        let pd: PendingDrop = w.pending_drops[i]
+        if !pd.stack.is_empty() && pd.stack.meta_id != META_ID_INVALID {
+            wb_coord(mut b, pd.pos); wb_stack(mut b, pd.stack); pd_w += 1u64
+        }
+        i += 1u64
+    }
+    ei = 0u64
+    while ei < extra_drops.len() && pd_w < pd_cnt {
+        let pd: PendingDrop = extra_drops[ei]
+        if !pd.stack.is_empty() && pd.stack.meta_id != META_ID_INVALID {
+            wb_coord(mut b, pd.pos); wb_stack(mut b, pd.stack); pd_w += 1u64
+        }
+        ei += 1u64
+    }
+
     std.bytes.Bytes.into_vec(move b)
 }
 
-/// Decodes a `MISV` v1 save blob, failing closed (`.None`) on any corruption, truncation, or trailing bytes.
+/// Decodes a `MISV` v1/v2 save blob, failing closed (`.None`) on any corruption, truncation, or trailing bytes.
 pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(MiWorld, Vec<(u32, Vec<u8>)>)> {
     if src.len() < 32u64 || src.len() > MI_SAVE_MAX_BYTES { return .None }
     let r: Rd = Rd { off: 0u64, ok: true }
-    if rd_u32(src, mut r) != MISV_MAGIC || rd_u32(src, mut r) != MISV_VERSION { return .None }
+    if rd_u32(src, mut r) != MISV_MAGIC { return .None }
+    let ver: u32 = rd_u32(src, mut r)
+    if ver != MISV_VERSION_V1 && ver != MISV_VERSION { return .None }
 
     let w: MiWorld = MiWorld.new()
     let mc: u64 = rd_u32(src, mut r).to_u64()
@@ -508,6 +559,17 @@ pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(M
         let upg: MiStack = rd_stack(src, mut r)
         let eu: i64 = rd_i64_nn(src, mut r)
         let arec: i32 = rd_i32(src, mut r)
+        let drec: DynRecipe = if ver >= MISV_VERSION && arec == ACTIVE_RECIPE_DYN {
+            let deu: i64 = rd_i64_nn(src, mut r)
+            let ddur: i64 = rd_i64_nn(src, mut r)
+            let dii: u64 = rd_u64(src, mut r)
+            let dif: u64 = rd_u64(src, mut r)
+            let difa: i64 = rd_i64_nn(src, mut r)
+            let doi: MiStack = rd_stack(src, mut r)
+            let dof: u64 = rd_u64(src, mut r)
+            let dofa: i64 = rd_i64_nn(src, mut r)
+            DynRecipe { eu: deu, duration: ddur, in_item: dii, in_fluid: dif, in_fluid_amt: difa, out_item: doi, out_fluid: dof, out_fluid_amt: dofa }
+        } else { DynRecipe.empty() }
         let used_eu: i64 = rd_i64_nn(src, mut r)
         let rec_tot: i64 = rd_i64_nn(src, mut r)
         let rec_max: i64 = rd_i64_nn(src, mut r)
@@ -543,7 +605,15 @@ pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(M
         m.upgrade = upg
         let ecap: i64 = mach_eu_cap(cat, m)
         m.eu = if eu > ecap { ecap } else { eu }
-        if arec >= 0i32 && arec.to_u64() < rb.recipes.len() {
+        if ver >= MISV_VERSION && arec == ACTIVE_RECIPE_DYN && drec.eu > 0i64 && drec.duration > 0i64 && drec.in_item != 0u64 {
+            m.active_recipe = ACTIVE_RECIPE_DYN
+            m.dyn_rec = drec
+            m.recipe_eu_total = if rec_tot > 0i64 { rec_tot } else { dyn_recipe_total_eu(drec) }
+            m.used_eu = if used_eu < m.recipe_eu_total { used_eu } else { 0i64 }
+            m.recipe_max_eu = rec_max
+            m.max_eff_ticks = std.num.clamp(meff, 0i32, 600i32)
+            m.eff_ticks = std.num.clamp(eff, 0i32, m.max_eff_ticks)
+        } else if arec >= 0i32 && arec.to_u64() < rb.recipes.len() {
             m.active_recipe = arec
             m.recipe_eu_total = if rec_tot > 0i64 { rec_tot } else { recipe_total_eu(rb.recipes[arec.to_u64()]) }
             m.used_eu = if used_eu < m.recipe_eu_total { used_eu } else { 0i64 }
@@ -603,7 +673,7 @@ pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(M
         let rm: u32 = rd_u32(src, mut r)
         let amt: i64 = rd_i64_nn(src, mut r)
         let lk: bool = rd_u8(src, mut r) != 0u8
-        if !r.ok || si.to_u64() >= cat.storages.len() { return .None }
+        if !r.ok || si.to_u64() >= cat.storages.len() || rm == META_ID_INVALID { return .None }
         w.storages.push(StorageNode { pos, spec_idx: si, res_hash: rh, meta_id: rm, amount: amt, locked: lk, last_comp: 255u8, cd_ticks: 0u8 })
         i += 1u64
     }
@@ -691,6 +761,19 @@ pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(M
         i += 1u64
     }
 
+    if ver >= MISV_VERSION {
+        let pdc: u64 = rd_u32(src, mut r).to_u64()
+        if !r.ok || pdc > SAVE_MAX_NODES { return .None }
+        i = 0u64
+        while i < pdc {
+            let pos: BlockCoord = rd_coord(src, mut r)
+            let st: MiStack = rd_stack(src, mut r)
+            if !r.ok { return .None }
+            if !st.is_empty() { w.pending_drops.push(PendingDrop { pos, stack: st }) }
+            i += 1u64
+        }
+    }
+
     if !r.ok || r.off != src.len() { return .None }
     w.pipe_rev = 1u64
     .Some((move w, move metas))
@@ -712,11 +795,39 @@ pub fn remap_world_metas(mut w: MiWorld, remap: Map<u32, u32>) {
         i += 1u64
     }
     i = 0u64
+    while i < w.machines.len() {
+        let um: u32 = w.machines[i].upgrade.meta_id
+        if um != 0u32 { if remap.lookup(um) is .Some(nm) { w.machines[i].upgrade.meta_id = nm } }
+        let dm: u32 = w.machines[i].dyn_rec.out_item.meta_id
+        if dm != 0u32 { if remap.lookup(dm) is .Some(nm) { w.machines[i].dyn_rec.out_item.meta_id = nm } }
+        i += 1u64
+    }
+    i = 0u64
     while i < w.storages.len() {
         let om: u32 = w.storages[i].meta_id
         if om != 0u32 {
             if remap.lookup(om) is .Some(nm) { w.storages[i].meta_id = nm }
         }
+        i += 1u64
+    }
+    i = 0u64
+    while i < w.pipes.len() {
+        let s: u64 = 0u64
+        while s < 3u64 {
+            let f: u64 = 0u64
+            while f < 6u64 {
+                let om: u32 = w.pipes[i].slots[s].conns[f].upgrade.meta_id
+                if om != 0u32 { if remap.lookup(om) is .Some(nm) { w.pipes[i].slots[s].conns[f].upgrade.meta_id = nm } }
+                f += 1u64
+            }
+            s += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < w.pending_drops.len() {
+        let om: u32 = w.pending_drops[i].stack.meta_id
+        if om != 0u32 { if remap.lookup(om) is .Some(nm) { w.pending_drops[i].stack.meta_id = nm } }
         i += 1u64
     }
 }

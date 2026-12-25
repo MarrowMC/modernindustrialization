@@ -88,6 +88,10 @@ pub const EV_SNEAKING: u32 = 1u32 << 0u32
 pub const EV_OFFHAND: u32 = 1u32 << 1u32
 /// `EventContext.flags` bit 2: creative mode.
 pub const EV_CREATIVE: u32 = 1u32 << 2u32
+/// Event flag: non-cancellable committed block break/removal.
+pub const EV_COMMITTED: u32 = 1u32 << 3u32
+/// Sentinel `MachineNode.active_recipe` value for a live-converted dynamic recipe (smelting, stonecutting, compostable).
+pub const ACTIVE_RECIPE_DYN: i32 = -2i32
 
 /// Cable tier: Low Voltage (32 EU/t, 256 max transfer).
 pub const TIER_LV: u8 = 0u8
@@ -450,7 +454,7 @@ pub fn MiStack.empty() -> MiStack {
 /// Constructs a normalized `MiStack` (empty when `item_hash == 0` or `count == 0`).
 @budget(max_heap_allocs: 0)
 pub fn MiStack.new(item_hash: u64, meta_id: u32, count: u32) -> MiStack {
-    if item_hash == 0u64 || count == 0u32 {
+    if item_hash == 0u64 || count == 0u32 || meta_id == META_ID_INVALID {
         MiStack.empty()
     } else {
         MiStack { item_hash, meta_id, count }
@@ -769,6 +773,10 @@ pub struct MiCatalog {
     pub h_helium_plasma: u64
     /// `modern_industrialization:lubricant` hash.
     pub h_lubricant: u64
+    /// `modern_industrialization:plant_oil` hash.
+    pub h_plant_oil: u64
+    /// Dynamic furnace-fuel crafting remainders (`item_hash -> remainder_hash`).
+    pub fuel_remainders: Map<u64, u64>
     /// `modern_industrialization:uu_matter` hash.
     pub h_uu_matter: u64
     /// `modern_industrialization:creosote` hash.
@@ -1248,6 +1256,8 @@ pub fn build_catalog() -> MiCatalog {
         h_tritium: mi_hash("tritium"),
         h_helium_plasma: mi_hash("helium_plasma"),
         h_lubricant: mi_hash("lubricant"),
+        h_plant_oil: mi_hash("plant_oil"),
+        fuel_remainders: Map.new<u64, u64>(),
         h_uu_matter: mi_hash("uu_matter"),
         h_creosote: mi_hash("creosote"),
         h_dmg_fly_wall: mc_hash("fly_into_wall"),
@@ -1440,6 +1450,14 @@ pub fn cat_fluid_to_bucket(cat: MiCatalog, fluid_hash: u64) -> u64 {
 pub fn cat_fuel_ticks(cat: MiCatalog, item_hash: u64) -> u32 {
     if item_hash == 0u64 { return 0u32 }
     cat.fuels.lookup(item_hash) ?? 0u32
+}
+
+/// Returns the crafting remainder item hash for a furnace fuel (`0` when none).
+@budget(max_heap_allocs: 0)
+pub fn cat_fuel_remainder(cat: MiCatalog, item_hash: u64) -> u64 {
+    if item_hash == 0u64 { return 0u64 }
+    if item_hash == cat.h_lava_bucket { return cat.h_bucket }
+    cat.fuel_remainders.lookup(item_hash) ?? 0u64
 }
 
 /// Returns the default max stack size for an MI item (`64` for unknown/vanilla).

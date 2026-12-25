@@ -4,25 +4,29 @@
 
 ![Modern Industrialization on standalone Marrow](docs/cover.webp)
 
-**Status:** `BLOCKED_ON_CORE` (untagged working slice on `main`; awaiting Marrow core primitives listed in `PARITY.md` before tagging `v0.0.1`).
+**Status:** `v0.0.1` (pre-release, `32/32` applicable subsystems in `PARITY.md` complete on standalone Minecraft `26.4.1`, `marrow ^0.3.9`).
 
-## What Works Live on Minecraft `26.4.1`
+## Features
 
-- **Full content catalog:** 234 blocks, 829 items, 72 non-placeable fluids (`TBL_FLUID` + `MFLX_NO_BLOCK`) with colored-name buckets, 1 creative tab, 2 keybinds (`V` Toggle Flight, `Y` Toggle 3x3 Mining), 4 `MCRT` advancement triggers, 72 advancements, 218 loot tables, 489 tags, 20 Overworld ore-generation features, and 14 locales (17,964 entries).
-- **108 machines & 21 multiblocks:** Steam Age (Bronze & Steel), Electric Age (LV `32`, MV `128`, HV `1024`, EV `8192`, SV `128M` EU/t), Forge Hammer (181 recipes), 872 vanilla recipes, 2,074 CSR machine recipes, exact overclocking/efficiency ramp, upgrade cards, in-place `steel_upgrade`, hull-tier swaps, slot locking, auto-extract, and all 21 multiblocks including Coke Oven, Steam Blast Furnace, Electric Blast Furnace (Cupronickel/Kanthal), Distillation Tower, Large Tank (75 sizes), Fusion Reactor, Plasma Turbine, and Nuclear Reactor (4 sizes).
+- **Full content catalog:** 234 blocks, 829 items, 72 non-placeable fluids (`TBL_FLUID` + `MFLX_NO_BLOCK`) with colored-name buckets, 1 creative tab, 2 keybinds (`V` Toggle Flight, `Y` Toggle 3x3 Mining), 4 `MCRT` advancement triggers, 72 advancements, 218 loot tables, 495 tags (`include_c_tags: true`, `320 c:*` tags), 20 Overworld ore-generation features, and 14 locales (17,964 entries).
+- **108 machines & 21 multiblocks:** Steam Age (Bronze & Steel), Electric Age (LV `32`, MV `128`, HV `1024`, EV `8192`, SV `128M` EU/t), Forge Hammer (181 recipes), 872 vanilla recipes, 2,074 CSR machine recipes, plus live `RecipeConversions` for smelting, stonecutting (`Cutting Machine` + lubricant), compostables (`Centrifuge` -> `Plant Oil`), and live `COOKING_FUEL` burn times with crafting remainders. Includes exact overclocking, upgrade cards, in-place `steel_upgrade`, hull-tier swaps, slot locking, auto-extract, and translucent textured `BlockState` multiblock holograms.
 - **2D Nuclear Reactor simulation:** Zero-allocation fast/thermal neutron random walk, 15 fuel rods, 3 absorbables, 2 heat exchangers, 4 coolants (deuterium/tritium production), 10-substep heat diffusion, steam boiling, fuel depletion, and an interactive 2D `Itm`/`Tmp`/`Flx` GUI.
-- **Multi-pipe-in-one-block logistics:** 44 pipe/cable types (17 item, 17 fluid, 10 cables), up to 3 distinct pipes per block, priorities, whitelist/blacklist, 21-slot filter, motor upgrades, `config_card` copy/paste and camouflage, and cross-mod `PortBus` item/fluid/energy (configurable `FE/EU`) transfer.
-- **Tanks, Barrels & Gear:** 8 tanks (3D fluid level, gases float at top) and 8 barrels (3D item icon and count) with `MCP1` keep-contents, Steam/Diesel drills, Diesel Chainsaw, Diesel Jetpack, GraviChestPlate, Portable Storage Unit, Rubber armor, Quantum armor (with `26.4.1` 3D equipment textures), and Quantum Sword.
+- **Multi-pipe-in-one-block logistics:** 44 pipe/cable types (17 item, 17 fluid, 10 cables), up to 3 distinct pipes per block with exact per-position multi-AABB `VoxelShape` hitboxes (centers, arms, and endpoint collars), sub-pipe pick-block, priorities, whitelist/blacklist, 21-slot filter, motor upgrades, `config_card` copy/paste and camouflage shape imitation, and cross-mod `PortBus` item/fluid/energy (configurable `FE/EU`) transfer.
+- **Tanks, Barrels & Industrialist Villager:** 8 tanks with 3D fluid levels both in-world and inside inventory/held item icons (`marrow:fluid_tank`, gases float from the top), 8 barrels with 3D item/count rendering, inline item-icon tooltips, Creative survival-speed mining, and sneak-RMB wrench dismantling. Includes the `Industrialist` villager (`forge_hammer` job site, custom outfit, and all 5 trade levels / 23 trades).
+- **Tools, Armor & Flight:** Steam Mining Drill (3x3 mining, slowest-block speed clamping, `0.0` speed when empty, `4x` in 1x1), Diesel Mining Drill and Diesel Chainsaw (fuel-scaled `1 + EU/8` speed, `Silk Touch` / `Fortune III` toggle, shovel/axe block transforms, no break-progress reset on fuel updates, Survival anvil rename-only), Wax (`minecraft:honeycomb` block transformer), Diesel Jetpack (anti-fly-kick + client-predicted vertical and elytra boost), GraviChestPlate, Portable Storage Unit, Rubber armor, Quantum armor, and Quantum Sword.
 
 ## Verification
 
-- `marrow check . --strict-wiring`: `0` violations
-- `marrow test .`: `12/12` passed (`0` refused), including `SimHost`, 1,000-step slot-click conservation fuzz, corrupt `MISV` save rejection, spoofed `NetC2s` rejection, and `@budget(max_heap_allocs: 0)`
-- `marrow fuse --compile --release --include-c-tags`: `5,294` assets (`mcnt=1143`, `mtag=1278`, `mrcp2=872`, `mmdl=1481`, `mloc2=17964`, `8.45 MB` `.clot`)
-- Live headless Minecraft `26.4.1` E2E (`--strict-input --strict-logs --require-runtime`, `max_unloaded_server_data: 0`, `0` traps):
-  - `01_working_slice_720p`: `390/390` passed (`1280x720`, `guiScale: 2`, `relaunch=true`)
-  - `02_ultrawide_3440x1440`: `118/118` passed (`3440x1440`, `guiScale: 3`)
-  - `03_coload_functionalstorage_720p`: `52/52` passed (live `PortBus` transfer into `functionalstorage:oak_1`)
+- `marrow check . --strict-wiring`: `0` violations (`1` package, `13` edges)
+- `marrow test .`: `15/15` passed (`0` refused), including `SimHost`, `MPOI`/`MVPR`, `MBLX_DYNAMIC_SHAPE`, `MITX_FLAG_NO_BREAK_RESET`, 27-box pipe shape & raycast, `DynRecipe` + `MISV` v2 `pending_drops`, 1,000-step slot-click conservation fuzz, and `@budget(max_heap_allocs: 0)`
+- `marrow fuse --compile --release`: `0` warnings, `5,334` assets (`320 c:*` tags, `mcnt=1143`, `mtag=1290`, `mrcp2=872`, `mmdl=1481`, `mloc2=17964`, `8.55 MB` `.clot`)
+- `marrow fuzz` (conservation & fault injection): `0` violations, `0` traps (`0x6D6172726F77` @ `0.05` and `0x4D4932353134` @ `0.25`, `200 x 100 = 20,000` steps each)
+- Live headless Minecraft `26.4.1` E2E (`928/928` passed, `--strict-input --strict-logs --require-runtime`, `max_unloaded_server_data: 0`, `0` traps):
+  - `01_working_slice_720p`: `390/390` (`1280x720`, `guiScale: 2`, `relaunch=true`)
+  - `02_ultrawide_3440x1440`: `118/118` (`3440x1440`, `guiScale: 3`)
+  - `03_coload_functionalstorage_720p`: `52/52` (live `PortBus` transfer into `functionalstorage:oak_1`)
+  - `04_parity_gaps_720p`: `316/316` (3D tank icons, barrel tooltip, Industrialist trades, wax, live stonecutting/compostable/fuel, Item Pipe GUI, Survival anvil, empty Steam Drill speed, Diesel Drill Fortune III, fueled Diesel Jetpack flight)
+  - `05_coload_storagedrawers_720p`: `52/52` (live `PortBus` transfer into `storagedrawers:oak_full_drawers_1`)
 
 ## License & Credits
 
