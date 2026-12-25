@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U",
+    "V"
+  ],
+  "key": {
+    "U": "modern_industrialization:highly_advanced_machine_hull",
+    "V": "modern_industrialization:titanium_tank"
+  },
+  "result": {
+    "id": "modern_industrialization:highly_advanced_fluid_output_hatch"
+  }
+}

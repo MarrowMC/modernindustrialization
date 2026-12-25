@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "gdg",
+    "mHm",
+    "CcC"
+  ],
+  "key": {
+    "d": "modern_industrialization:invar_rotary_blade",
+    "g": "#c:glass_blocks",
+    "H": "modern_industrialization:basic_machine_hull",
+    "c": "modern_industrialization:conveyor",
+    "m": "modern_industrialization:motor",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_cutting_machine"
+  }
+}

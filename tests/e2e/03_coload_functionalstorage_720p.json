@@ -1,0 +1,486 @@
+{
+  "version": 1,
+  "id": "mi_03_coload_functionalstorage_720p",
+  "title": "Modern Industrialization + Functional Storage PortBus Co-Load (720p)",
+  "description": "Verifies clean co-load, zero creative-tab drift, pipe auto-connection, and live PortBus item transfer from MI bronze_barrel through MI item_pipe into functionalstorage:oak_1.",
+  "mods": [
+    "modernindustrialization",
+    "functionalstorage"
+  ],
+  "mc_versions": [
+    "26.4.1"
+  ],
+  "strict_input": true,
+  "strict_logs": true,
+  "max_unloaded_server_data": 0,
+  "allow_log_patterns": [
+    "Failed to fetch user properties",
+    "Failed to fetch Realms feature flags",
+    "Couldn't connect to realms",
+    "loader_get_json: Failed to open JSON file",
+    "MinecraftClientHttpException[type=HTTP_ERROR, status=401",
+    "Command failed (result=0):"
+  ],
+  "seed": "0x6D6172726F77",
+  "seed_u64": 120265299357559,
+  "viewport": [
+    1280,
+    720
+  ],
+  "gui_scale": 2,
+  "env": {
+    "ALSOFT_DRIVERS": "null"
+  },
+  "options": {
+    "tutorialStep": "none",
+    "narrator": 0,
+    "soundCategory_master": 0,
+    "guiScale": 2,
+    "overrideWidth": 1280,
+    "overrideHeight": 720,
+    "renderClouds": "false",
+    "graphicsMode": 1,
+    "bobView": false,
+    "fov": 70,
+    "gamma": 0.5,
+    "pauseOnLostFocus": false
+  },
+  "world": {
+    "name": "mi_e2e_03",
+    "preset": "superflat",
+    "mode": "creative",
+    "cheats": true,
+    "time": 6000,
+    "weather": "clear"
+  },
+  "preamble": [
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule send_command_feedback false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule command_block_output false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule show_advancement_messages false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_time false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule advance_weather false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_mobs false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_phantoms false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_wandering_traders false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule spawn_patrols false"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule immediate_respawn true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule block_drops true"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/gamerule random_tick_speed 0"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/time set 6000"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/weather clear"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/difficulty peaceful"
+      }
+    }
+  ],
+  "assertions": [
+    {
+      "type": "state_eq",
+      "field": "mc_version",
+      "value": "26.4.1"
+    },
+    {
+      "type": "state_eq",
+      "field": "trap_count",
+      "value": 0
+    },
+    {
+      "type": "state_eq",
+      "field": "quarantined_count",
+      "value": 0
+    }
+  ],
+  "steps": [
+    {
+      "type": "wait_state",
+      "field": "client.ready",
+      "value": true,
+      "timeout_ms": 45000,
+      "poll_ms": 50
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -10 63 -10 10 63 10 minecraft:smooth_stone"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/fill -10 64 -10 10 70 10 minecraft:air"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/clear"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/setblock -1 64 0 modern_industrialization:bronze_barrel"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.0 with modern_industrialization:bronze_ingot 32"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.1 with modern_industrialization:item_pipe 4"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "cmd",
+        "text": "/item replace entity @p hotbar.2 with functionalstorage:oak_1 1"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 2
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          1.5,
+          64,
+          1.8
+        ],
+        "yaw": 180,
+        "pitch": 50,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": 1,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          -0.5,
+          64,
+          2.2
+        ],
+        "yaw": 180,
+        "pitch": 32,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": 1,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 1
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64,
+          1.8
+        ],
+        "yaw": 180,
+        "pitch": 50,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 4
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "click",
+        "x": 320,
+        "y": 180,
+        "button": 1,
+        "action": "tap",
+        "space": "gui"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 40
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 40
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 20
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "select_hotbar",
+        "slot": 3
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/act",
+      "body": {
+        "type": "teleport",
+        "pos": [
+          0.5,
+          64.5,
+          3.6
+        ],
+        "yaw": 180,
+        "pitch": 16,
+        "dim": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/wait",
+      "body": {
+        "ticks": 10
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/screenshot?stage=final",
+      "expect_status": 200,
+      "expect_content_type": "image/png",
+      "save": "01_coload_portbus_fs_720p.png"
+    }
+  ]
+}

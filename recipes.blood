@@ -1,0 +1,367 @@
+namespace modernindustrialization
+
+// CSR `RecipeBook` compiled once at init from `data_recipes.blood`:
+// - 2,074 machine recipes across 24 `RT_*` types (1,908 MI + 56 MI smelting + 110 vanilla smelting)
+// - 181 Forge Hammer recipes
+// - 381 static tag-expansion sets (used in `SimHost` and as zero-alloc fast path)
+// All steady-state matching functions are `@budget(max_heap_allocs: 0)`.
+
+/// One item or fluid ingredient/output in the CSR recipe pool.
+@derive(Copy, Eq)
+pub struct RecEntry {
+    /// Item, fluid, or tag `xxh64` hash.
+    pub hash: u64
+    /// Amount (items or mB).
+    pub amount: i64
+    /// Probability in basis points (`0..=10000`, `10000` = guaranteed, `0` = non-consumed catalyst).
+    pub prob_bps: u16
+    /// `true` when `hash` refers to a tag rather than a concrete ID.
+    pub is_tag: bool
+}
+
+/// One compiled MI machine recipe referencing slices in `RecipeBook.entries`.
+@derive(Copy, Eq)
+pub struct MachineRecipe {
+    /// `RT_*` recipe type.
+    pub rec_type: u8
+    /// Base EU/t.
+    pub eu: i64
+    /// Duration in ticks at base EU/t.
+    pub duration: i64
+    /// Start index of item inputs in `entries`.
+    pub ii_off: u32
+    /// Count of item inputs.
+    pub ii_len: u8
+    /// Start index of fluid inputs in `entries`.
+    pub fi_off: u32
+    /// Count of fluid inputs.
+    pub fi_len: u8
+    /// Start index of item outputs in `entries`.
+    pub io_off: u32
+    /// Count of item outputs.
+    pub io_len: u8
+    /// Start index of fluid outputs in `entries`.
+    pub fo_off: u32
+    /// Count of fluid outputs.
+    pub fo_len: u8
+}
+
+/// Returns total recipe energy (`eu * duration`, clamped to `>= 1`).
+@budget(max_heap_allocs: 0)
+pub fn recipe_total_eu(r: MachineRecipe) -> i64 {
+    if r.eu <= 0i64 || r.duration <= 0i64 { return 1i64 }
+    let max_d: i64 = 0x3FFF_FFFF_FFFF_FFFFi64 / r.eu
+    if r.duration > max_d { 0x3FFF_FFFF_FFFF_FFFFi64 } else { r.eu * r.duration }
+}
+
+/// One compiled Forge Hammer recipe.
+@derive(Copy, Eq)
+pub struct ForgeHammerRecipe {
+    /// Input item or tag hash.
+    pub ing_hash: u64
+    /// `true` when `ing_hash` is a tag.
+    pub ing_is_tag: bool
+    /// Required input count.
+    pub in_count: u32
+    /// Hammer durability cost (`0` = works without a hammer).
+    pub damage: u32
+    /// Output item hash.
+    pub out_hash: u64
+    /// Output item count.
+    pub out_count: u32
+}
+
+/// Span inside `RecipeBook.tag_items`.
+@derive(Copy, Eq)
+pub struct TagSpan {
+    /// Start index.
+    pub off: u32
+    /// Length.
+    pub len: u32
+}
+
+/// Immutable CSR recipe and tag database.
+pub struct RecipeBook {
+    /// All machine recipes, grouped by `rec_type` (`0..24`).
+    pub recipes: Vec<MachineRecipe>
+    /// Flat CSR pool of all recipe `RecEntry` records.
+    pub entries: Vec<RecEntry>
+    /// Start index in `recipes` for each `RT_*` (`0..24`).
+    pub type_off: [u32; 24]
+    /// Count in `recipes` for each `RT_*` (`0..24`).
+    pub type_len: [u32; 24]
+    /// All 181 Forge Hammer recipes.
+    pub forge_hammer: Vec<ForgeHammerRecipe>
+    /// Static tag hash -> span in `tag_items`.
+    pub tags: Map<u64, TagSpan>
+    /// Flat sorted-per-tag item/fluid hash pool.
+    pub tag_items: Vec<u64>
+}
+
+priv fn parse_entries(raw: str, mut pool: Vec<RecEntry>) -> (u32, u8) {
+    let off: u32 = pool.len().to_u32()
+    if raw.is_empty() { return (off, 0u8) }
+    let parts: Vec<str> = raw.split(",")
+    let cnt: u8 = 0u8
+    let i: u64 = 0u64
+    while i < parts.len() && cnt < 64u8 {
+        let seg: str = parts[i].clone()
+        if !seg.is_empty() {
+            let fs: Vec<str> = seg.split("*")
+            if fs.len() >= 3u64 {
+                let id_s: str = fs[0u64].clone()
+                let is_tag: bool = id_s.starts_with("#")
+                let h: u64 = if is_tag { short_id_hash(id_s[1u64..id_s.len()]) } else { short_id_hash(id_s) }
+                let amt: i64 = std.num.parse_i64(fs[1u64]) ?? 1i64
+                let pb: u64 = std.num.parse_u64(fs[2u64]) ?? 10000u64
+                let pbc: u16 = if pb > 10000u64 { 10000u16 } else { pb.to_u16() }
+                pool.push(RecEntry { hash: h, amount: if amt < 0i64 { 0i64 } else { amt }, prob_bps: pbc, is_tag })
+                cnt += 1u8
+            }
+        }
+        i += 1u64
+    }
+    (off, cnt)
+}
+
+/// Parses `data_recipes.blood` into an indexed CSR `RecipeBook`.
+pub fn build_recipe_book() -> RecipeBook {
+    let raw_recs: Vec<MachineRecipe> = Vec.with_capacity<MachineRecipe>(MI_MACHINE_RECIPE_ROWS)
+    let entries: Vec<RecEntry> = Vec.with_capacity<RecEntry>(MI_MACHINE_RECIPE_ROWS * 4u64)
+
+    let ci: u64 = 0u64
+    while ci < MI_RECIPE_DATA_CHUNKS {
+        let lines: Vec<str> = mi_recipe_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 7u64 {
+                    let rt: u8 = (std.num.parse_u64(p[0u64]) ?? 255u64).to_u8()
+                    if rt.to_u64() < RT_COUNT {
+                        let eu: i64 = std.num.parse_i64(p[1u64]) ?? 2i64
+                        let dur: i64 = std.num.parse_i64(p[2u64]) ?? 200i64
+                        let (iio, iil) = parse_entries(p[3u64], mut entries)
+                        let (fio, fil) = parse_entries(p[4u64], mut entries)
+                        let (ioo, iol) = parse_entries(p[5u64], mut entries)
+                        let (foo, fol) = parse_entries(p[6u64], mut entries)
+                        raw_recs.push(MachineRecipe {
+                            rec_type: rt, eu, duration: dur,
+                            ii_off: iio, ii_len: iil,
+                            fi_off: fio, fi_len: fil,
+                            io_off: ioo, io_len: iol,
+                            fo_off: foo, fo_len: fol,
+                        })
+                    }
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // Group stably by rec_type (0..24).
+    let recipes: Vec<MachineRecipe> = Vec.with_capacity<MachineRecipe>(raw_recs.len())
+    let type_off: [u32; 24] = [0u32; 24]
+    let type_len: [u32; 24] = [0u32; 24]
+    let t: u64 = 0u64
+    while t < RT_COUNT {
+        type_off[t] = recipes.len().to_u32()
+        let i: u64 = 0u64
+        while i < raw_recs.len() {
+            if raw_recs[i].rec_type.to_u64() == t {
+                recipes.push(raw_recs[i])
+            }
+            i += 1u64
+        }
+        type_len[t] = recipes.len().to_u32() - type_off[t]
+        t += 1u64
+    }
+
+    let forge_hammer: Vec<ForgeHammerRecipe> = Vec.with_capacity<ForgeHammerRecipe>(MI_FORGE_HAMMER_ROWS)
+    ci = 0u64
+    while ci < MI_FORGE_HAMMER_DATA_CHUNKS {
+        let lines: Vec<str> = mi_forge_hammer_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 5u64 {
+                    let id_s: str = p[0u64].clone()
+                    let is_tag: bool = id_s.starts_with("#")
+                    let ih: u64 = if is_tag { short_id_hash(id_s[1u64..id_s.len()]) } else { short_id_hash(id_s) }
+                    let ic: u32 = (std.num.parse_u64(p[1u64]) ?? 1u64).to_u32()
+                    let dmg: u32 = (std.num.parse_u64(p[2u64]) ?? 0u64).to_u32()
+                    let oh: u64 = short_id_hash(p[3u64])
+                    let oc: u32 = (std.num.parse_u64(p[4u64]) ?? 1u64).to_u32()
+                    forge_hammer.push(ForgeHammerRecipe {
+                        ing_hash: ih, ing_is_tag: is_tag,
+                        in_count: if ic == 0u32 { 1u32 } else { ic },
+                        damage: dmg, out_hash: oh,
+                        out_count: if oc == 0u32 { 1u32 } else { oc },
+                    })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    let tags: Map<u64, TagSpan> = Map.new<u64, TagSpan>()
+    let tag_items: Vec<u64> = Vec.with_capacity<u64>(2048u64)
+    ci = 0u64
+    while ci < MI_TAG_DATA_CHUNKS {
+        let lines: Vec<str> = mi_tag_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 2u64 {
+                    let th: u64 = short_id_hash(p[0u64])
+                    let off: u32 = tag_items.len().to_u32()
+                    let vals: Vec<str> = p[1u64].split(",")
+                    let vi: u64 = 0u64
+                    while vi < vals.len() {
+                        if !vals[vi].is_empty() { tag_items.push(short_id_hash(vals[vi])) }
+                        vi += 1u64
+                    }
+                    let len: u32 = tag_items.len().to_u32() - off
+                    let _ = tags.insert(th, TagSpan { off, len })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    RecipeBook {
+        recipes: move recipes,
+        entries: move entries,
+        type_off,
+        type_len,
+        forge_hammer: move forge_hammer,
+        tags: move tags,
+        tag_items: move tag_items,
+    }
+}
+
+/// Returns `true` when `item_hash` is in the static expansion of `tag_hash`.
+@budget(max_heap_allocs: 0)
+pub fn rb_tag_has(rb: RecipeBook, tag_hash: u64, item_hash: u64) -> bool {
+    if tag_hash == 0u64 || item_hash == 0u64 { return false }
+    let .Some(sp) = rb.tags.lookup(tag_hash) else { return false }
+    let i: u64 = sp.off.to_u64()
+    let end: u64 = i + sp.len.to_u64()
+    while i < end {
+        if rb.tag_items[i] == item_hash { return true }
+        i += 1u64
+    }
+    false
+}
+
+/// Returns `true` when `entry` matches concrete `hash`.
+@budget(max_heap_allocs: 0)
+pub fn rb_entry_matches(rb: RecipeBook, e: RecEntry, hash: u64) -> bool {
+    if hash == 0u64 { return false }
+    if e.is_tag { rb_tag_has(rb, e.hash, hash) } else { e.hash == hash }
+}
+
+/// Collects indices of Forge Hammer recipes matching `input` (and `has_hammer` / `rem_dur`).
+/// Writes up to `out.len()` recipe indices and returns the count written.
+@budget(max_heap_allocs: 0)
+pub fn rb_match_forge_hammer(rb: RecipeBook, input_hash: u64, input_count: u32, has_hammer: bool, mut out: [u32]) -> u64 {
+    if input_hash == 0u64 || input_count == 0u32 { return 0u64 }
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < rb.forge_hammer.len() && n < out.len() {
+        let r: ForgeHammerRecipe = rb.forge_hammer[i]
+        let ok_tool: bool = r.damage == 0u32 || has_hammer
+        if ok_tool && input_count >= r.in_count {
+            let ok_ing: bool = if r.ing_is_tag { rb_tag_has(rb, r.ing_hash, input_hash) } else { r.ing_hash == input_hash }
+            if ok_ing {
+                out[n] = i.to_u32()
+                n += 1u64
+            }
+        }
+        i += 1u64
+    }
+    n
+}
+
+/// Exact upstream `CrafterComponent.getRecipeMaxEu` (overflow-safe, zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn crafter_recipe_max_eu(behavior_base_eu: i64, behavior_max_eu: i64, recipe_eu: i64, total_eu: i64, eff_ticks: i32) -> i64 {
+    if total_eu <= 0i64 || behavior_max_eu <= 0i64 { return 0i64 }
+    let base: i64 = if behavior_base_eu > recipe_eu { behavior_base_eu } else { recipe_eu }
+    let cap: i64 = if total_eu < behavior_max_eu { total_eu } else { behavior_max_eu }
+    if eff_ticks <= 0i32 { return if base < cap { base } else { cap } }
+    let et: u64 = eff_ticks.to_u64()
+    let te: u64 = total_eu.to_u64()
+    // Compute floor(et * te / 600) without u64 overflow.
+    let q: u64 = te / 600u64
+    let rem: u64 = te % 600u64
+    let cap_u: u64 = cap.to_u64()
+    if q > 0u64 && et > cap_u / q { return cap }
+    let add: u64 = et * q + (et * rem) / 600u64
+    let bu: u64 = if base < 0i64 { 0u64 } else { base.to_u64() }
+    if add >= cap_u || bu >= cap_u - add { cap } else { (bu + add).to_i64() }
+}
+
+/// Exact closed-form `O(1)` equivalent of upstream `CrafterComponent.getRecipeMaxEfficiencyTicks`.
+@budget(max_heap_allocs: 0)
+pub fn crafter_max_eff_ticks(behavior_base_eu: i64, behavior_max_eu: i64, recipe_eu: i64, total_eu: i64) -> i32 {
+    if total_eu <= 0i64 || behavior_max_eu <= 0i64 { return 0i32 }
+    let base: i64 = if behavior_base_eu > recipe_eu { behavior_base_eu } else { recipe_eu }
+    let target: i64 = if total_eu < behavior_max_eu { total_eu } else { behavior_max_eu }
+    if base >= target { return 0i32 }
+    let diff: u64 = (target - base).to_u64()
+    let te: u64 = total_eu.to_u64()
+    // Smallest integer ticks >= 0 such that floor(ticks * te / 600) >= diff
+    // <=> ticks * te >= diff * 600 <=> ticks = ceil(diff * 600 / te).
+    // Since diff <= target <= te, ticks is always in 1..=600!
+    let t: u64 = if diff <= std.u64.MAX / 600u64 {
+        let num: u64 = diff * 600u64
+        (num + te - 1u64) / te
+    } else {
+        600u64
+    }
+    let res: i32 = if t > 600u64 { 600i32 } else { t.to_i32() }
+    // Verify and nudge by 1 if rounding occurred in the huge-int branch.
+    if crafter_recipe_max_eu(behavior_base_eu, behavior_max_eu, recipe_eu, total_eu, res) < target && res < 600i32 {
+        res + 1i32
+    } else {
+        res
+    }
+}
+
+/// Counts exact-input-signature overlapping pairs across all recipe types (for `/mi recipes check_for_conflicts`).
+pub fn rb_count_conflicts(rb: RecipeBook) -> u32 {
+    let conflicts: u32 = 0u32
+    let t: u64 = 0u64
+    while t < RT_COUNT {
+        let off: u64 = rb.type_off[t].to_u64()
+        let end: u64 = off + rb.type_len[t].to_u64()
+        let i: u64 = off
+        while i < end {
+            let a: MachineRecipe = rb.recipes[i]
+            let j: u64 = i + 1u64
+            while j < end {
+                let b: MachineRecipe = rb.recipes[j]
+                if a.ii_len == b.ii_len && a.fi_len == b.fi_len && a.ii_len == 1u8 && a.fi_len == 0u8 {
+                    let ea: RecEntry = rb.entries[a.ii_off.to_u64()]
+                    let eb: RecEntry = rb.entries[b.ii_off.to_u64()]
+                    if ea.hash == eb.hash && ea.is_tag == eb.is_tag {
+                        conflicts += 1u32
+                    }
+                }
+                j += 1u64
+            }
+            i += 1u64
+        }
+        t += 1u64
+    }
+    conflicts
+}

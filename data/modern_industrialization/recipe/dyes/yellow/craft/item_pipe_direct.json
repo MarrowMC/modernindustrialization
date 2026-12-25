@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "CCC",
+    "GdG",
+    "CCC"
+  ],
+  "key": {
+    "C": "modern_industrialization:bronze_curved_plate",
+    "G": "#c:gears/steel",
+    "d": "#c:dyes/yellow"
+  },
+  "result": {
+    "id": "modern_industrialization:yellow_item_pipe",
+    "count": 16
+  }
+}

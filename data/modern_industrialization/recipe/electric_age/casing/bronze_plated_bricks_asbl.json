@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "AAA",
+    "AHA",
+    "AAA"
+  ],
+  "key": {
+    "A": "#c:plates/bronze",
+    "H": "modern_industrialization:fire_clay_bricks"
+  },
+  "result": {
+    "id": "modern_industrialization:bronze_plated_bricks"
+  }
+}

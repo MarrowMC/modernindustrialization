@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "LpL",
+    "GCG",
+    "LPL"
+  ],
+  "key": {
+    "L": "modern_industrialization:steel_large_plate",
+    "p": "#modern_industrialization:item_pipes",
+    "G": "#c:gears/steel",
+    "P": "modern_industrialization:invar_rotary_blade",
+    "C": "modern_industrialization:steel_machine_casing"
+  },
+  "result": {
+    "id": "modern_industrialization:steam_quarry"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/invar",
+    "R": "modern_industrialization:invar_ring",
+    "b": "modern_industrialization:invar_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:invar_gear"
+  }
+}

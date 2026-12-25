@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "x x",
+    "xxx"
+  ],
+  "key": {
+    "x": "modern_industrialization:cupronickel_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:cupronickel_coil"
+  }
+}

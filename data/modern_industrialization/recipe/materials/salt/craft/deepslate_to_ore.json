@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:deepslate_salt_ore"
+  ],
+  "result": {
+    "id": "modern_industrialization:salt_ore"
+  }
+}

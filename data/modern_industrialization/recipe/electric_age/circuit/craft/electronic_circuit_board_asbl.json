@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "eAe",
+    "AbA",
+    "eBe"
+  ],
+  "key": {
+    "A": "#c:plates/aluminum",
+    "e": "modern_industrialization:electrum_cable",
+    "b": "modern_industrialization:analog_circuit_board",
+    "B": "modern_industrialization:redstone_battery"
+  },
+  "result": {
+    "id": "modern_industrialization:electronic_circuit_board"
+  }
+}

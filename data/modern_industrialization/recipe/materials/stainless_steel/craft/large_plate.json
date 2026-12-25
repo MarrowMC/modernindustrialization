@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xx",
+    "xx"
+  ],
+  "key": {
+    "x": "#c:plates/stainless_steel"
+  },
+  "result": {
+    "id": "modern_industrialization:stainless_steel_large_plate"
+  }
+}

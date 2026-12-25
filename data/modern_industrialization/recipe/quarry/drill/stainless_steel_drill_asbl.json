@@ -1,0 +1,22 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "gpd",
+    "mCf",
+    "cPg"
+  ],
+  "key": {
+    "d": "modern_industrialization:stainless_steel_drill_head",
+    "g": "#c:gears/iron",
+    "p": "#modern_industrialization:item_pipes",
+    "f": "#modern_industrialization:fluid_pipes",
+    "m": "modern_industrialization:advanced_motor",
+    "P": "modern_industrialization:advanced_pump",
+    "c": "modern_industrialization:aluminum_cable",
+    "C": "modern_industrialization:digital_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:stainless_steel_drill",
+    "count": 4
+  }
+}

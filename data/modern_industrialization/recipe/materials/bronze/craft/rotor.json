@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bBb",
+    "BRB",
+    "bBb"
+  ],
+  "key": {
+    "B": "modern_industrialization:bronze_blade",
+    "R": "modern_industrialization:bronze_ring",
+    "b": "modern_industrialization:bronze_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:bronze_rotor"
+  }
+}

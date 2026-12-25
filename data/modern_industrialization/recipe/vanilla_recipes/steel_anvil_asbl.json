@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "III",
+    " i ",
+    "iii"
+  ],
+  "key": {
+    "I": "modern_industrialization:steel_block",
+    "i": "modern_industrialization:steel_ingot"
+  },
+  "result": {
+    "id": "minecraft:anvil",
+    "count": 2
+  }
+}

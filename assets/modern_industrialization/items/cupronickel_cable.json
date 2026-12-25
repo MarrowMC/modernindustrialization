@@ -1,0 +1,12 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "modern_industrialization:item/cupronickel_cable",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": -1862015
+      }
+    ]
+  }
+}

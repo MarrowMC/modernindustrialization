@@ -1,0 +1,598 @@
+namespace modernindustrialization
+
+// All 21 exact upstream Modern Industrialization 2.5.14 multiblock `ShapeTemplate`s
+// and `ShapeMatcher.toWorldPos` 4-cardinal rotation:
+//   coke_oven, steam_blast_furnace, steam_quarry, electric_quarry,
+//   electric_blast_furnace (2 coil tiers: cupronickel 32, kanthal 128),
+//   large_steam_boiler, advanced_large_steam_boiler,
+//   high_pressure_large_steam_boiler, high_pressure_advanced_large_steam_boiler,
+//   oil_drilling_rig (exact LayeredBuilder), vacuum_freezer,
+//   distillation_tower (1..max_height), large_diesel_generator, large_steam_turbine,
+//   heat_exchanger, pressurizer, implosion_compressor,
+//   nuclear_reactor (4 sizes: 5x5, 7x7, 9x9, 11x11),
+//   large_tank (75 sizes: {3,5,7} x {3..7} x {3..7}, 64B/block),
+//   fusion_reactor (exact 15x3x15 torus), plasma_turbine.
+
+/// Member block predicate kind: exact block hash.
+pub const MM_BLOCK: u8 = 0u8
+/// Member block predicate kind: vertical chain (`minecraft:iron_chain` in 26.4.1).
+pub const MM_CHAIN: u8 = 1u8
+/// Member block predicate kind: glass block (`#c:glass_blocks`).
+pub const MM_GLASS: u8 = 2u8
+
+/// One template cell relative to the controller at `(0, 0, 0)` (facing `NORTH`).
+@derive(Copy, Eq)
+pub struct MbCell {
+    /// Template-local X.
+    pub tx: i8
+    /// Template-local Y.
+    pub ty: i8
+    /// Template-local Z.
+    pub tz: i8
+    /// `MM_*` predicate kind.
+    pub mkind: u8
+    /// Allowed `HF_*` hatch bitmask (`0` = no hatch allowed).
+    pub hatches: u16
+    /// Expected block `xxh64` hash (also default block for `/mi machines build_multiblock`).
+    pub block_hash: u64
+    /// Short block-ID index for display/build (resolved by `mb_member_id`).
+    pub member_id: u8
+}
+
+/// One mismatched cell recorded by the last multiblock shape check (for in-world error highlight).
+@derive(Copy, Eq)
+pub struct MbError {
+    /// World coordinate of the missing or wrong block.
+    pub pos: BlockCoord
+    /// `true` when the block is currently air (missing), `false` when wrong block.
+    pub missing: bool
+    /// `member_id` of the expected block.
+    pub member_id: u8
+    /// Allowed `HF_*` hatch bitmask at this cell.
+    pub hatches: u16
+}
+
+/// Member palette constants (for compact `MbCell` and `/mi machines build_multiblock`).
+pub const MB_BRICKS: u8 = 0u8
+/// `modern_industrialization:fire_clay_bricks`.
+pub const MB_FIRE_CLAY: u8 = 1u8
+/// `modern_industrialization:heatproof_machine_casing`.
+pub const MB_INVAR: u8 = 2u8
+/// `modern_industrialization:bronze_plated_bricks`.
+pub const MB_BRONZE_BRICKS: u8 = 3u8
+/// `modern_industrialization:bronze_machine_casing_pipe`.
+pub const MB_BRONZE_PIPE: u8 = 4u8
+/// `modern_industrialization:steel_machine_casing`.
+pub const MB_STEEL: u8 = 5u8
+/// `modern_industrialization:steel_machine_casing_pipe`.
+pub const MB_STEEL_PIPE: u8 = 6u8
+/// `modern_industrialization:frostproof_machine_casing`.
+pub const MB_FROSTPROOF: u8 = 7u8
+/// `modern_industrialization:clean_stainless_steel_machine_casing`.
+pub const MB_SS_CLEAN: u8 = 8u8
+/// `modern_industrialization:stainless_steel_machine_casing_pipe`.
+pub const MB_SS_PIPE: u8 = 9u8
+/// `modern_industrialization:solid_titanium_machine_casing`.
+pub const MB_TITANIUM: u8 = 10u8
+/// `modern_industrialization:titanium_machine_casing_pipe`.
+pub const MB_TITANIUM_PIPE: u8 = 11u8
+/// `modern_industrialization:blastproof_casing`.
+pub const MB_BLASTPROOF: u8 = 12u8
+/// `modern_industrialization:highly_advanced_machine_hull`.
+pub const MB_EV_HULL: u8 = 13u8
+/// `modern_industrialization:fusion_chamber`.
+pub const MB_FUSION_CHAMBER: u8 = 14u8
+/// `modern_industrialization:plasma_handling_iridium_machine_casing`.
+pub const MB_IRIDIUM: u8 = 15u8
+/// `modern_industrialization:iridium_machine_casing_pipe`.
+pub const MB_IRIDIUM_PIPE: u8 = 16u8
+/// `modern_industrialization:cupronickel_coil`.
+pub const MB_CUPRO_COIL: u8 = 17u8
+/// `modern_industrialization:kanthal_coil`.
+pub const MB_KANTHAL_COIL: u8 = 18u8
+/// `modern_industrialization:nuclear_casing`.
+pub const MB_NUC_CASING: u8 = 19u8
+/// `modern_industrialization:nuclear_alloy_machine_casing_pipe`.
+pub const MB_NUC_PIPE: u8 = 20u8
+/// `minecraft:iron_chain` (vertical).
+pub const MB_CHAIN: u8 = 21u8
+/// `minecraft:glass` (`#c:glass_blocks`).
+pub const MB_GLASS: u8 = 22u8
+
+/// Returns the canonical `"ns:path"` block ID for a `MB_*` palette index.
+pub fn mb_member_block_id(mid: u8) -> str {
+    match mid {
+        0u8 => "minecraft:bricks",
+        1u8 => "modern_industrialization:fire_clay_bricks",
+        2u8 => "modern_industrialization:heatproof_machine_casing",
+        3u8 => "modern_industrialization:bronze_plated_bricks",
+        4u8 => "modern_industrialization:bronze_machine_casing_pipe",
+        5u8 => "modern_industrialization:steel_machine_casing",
+        6u8 => "modern_industrialization:steel_machine_casing_pipe",
+        7u8 => "modern_industrialization:frostproof_machine_casing",
+        8u8 => "modern_industrialization:clean_stainless_steel_machine_casing",
+        9u8 => "modern_industrialization:stainless_steel_machine_casing_pipe",
+        10u8 => "modern_industrialization:solid_titanium_machine_casing",
+        11u8 => "modern_industrialization:titanium_machine_casing_pipe",
+        12u8 => "modern_industrialization:blastproof_casing",
+        13u8 => "modern_industrialization:highly_advanced_machine_hull",
+        14u8 => "modern_industrialization:fusion_chamber",
+        15u8 => "modern_industrialization:plasma_handling_iridium_machine_casing",
+        16u8 => "modern_industrialization:iridium_machine_casing_pipe",
+        17u8 => "modern_industrialization:cupronickel_coil",
+        18u8 => "modern_industrialization:kanthal_coil",
+        19u8 => "modern_industrialization:nuclear_casing",
+        20u8 => "modern_industrialization:nuclear_alloy_machine_casing_pipe",
+        21u8 => "minecraft:iron_chain",
+        _ => "minecraft:glass",
+    }
+}
+
+/// Returns a short display label for a `MB_*` palette index (for hologram tooltip).
+pub fn mb_member_label(mid: u8) -> str {
+    match mid {
+        0u8 => "Bricks",
+        1u8 => "Fire Clay Bricks",
+        2u8 => "Heatproof Machine Casing",
+        3u8 => "Bronze Plated Bricks",
+        4u8 => "Bronze Pipe Casing",
+        5u8 => "Steel Machine Casing",
+        6u8 => "Steel Pipe Casing",
+        7u8 => "Frostproof Machine Casing",
+        8u8 => "Clean Stainless Steel Casing",
+        9u8 => "Stainless Steel Pipe Casing",
+        10u8 => "Solid Titanium Casing",
+        11u8 => "Titanium Pipe Casing",
+        12u8 => "Blastproof Casing",
+        13u8 => "Highly Advanced Hull",
+        14u8 => "Fusion Chamber",
+        15u8 => "Plasma Iridium Casing",
+        16u8 => "Iridium Pipe Casing",
+        17u8 => "Cupronickel Coil",
+        18u8 => "Kanthal Coil",
+        19u8 => "Nuclear Casing",
+        20u8 => "Nuclear Alloy Pipe Casing",
+        21u8 => "Iron Chain (vertical)",
+        _ => "Glass",
+    }
+}
+
+/// Converts a template-local `(tx, ty, tz)` to world coordinates (exact `ShapeMatcher.toWorldPos`).
+@budget(max_heap_allocs: 0)
+pub fn mb_to_world(ctrl: BlockCoord, facing: u8, tx: i32, ty: i32, tz: i32) -> BlockCoord {
+    if facing == DIR_NORTH {
+        BlockCoord.new(ctrl.dim, ctrl.x - tx, ctrl.y + ty, ctrl.z + tz)
+    } else if facing == DIR_SOUTH {
+        BlockCoord.new(ctrl.dim, ctrl.x + tx, ctrl.y + ty, ctrl.z - tz)
+    } else if facing == DIR_EAST {
+        BlockCoord.new(ctrl.dim, ctrl.x - tz, ctrl.y + ty, ctrl.z - tx)
+    } else {
+        BlockCoord.new(ctrl.dim, ctrl.x + tz, ctrl.y + ty, ctrl.z + tx)
+    }
+}
+
+/// Returns the number of selectable shapes for `kind`.
+@budget(max_heap_allocs: 0)
+pub fn mb_shape_count(kind: u8, max_dt_height: i32) -> u8 {
+    if kind == MK_MB_EBF { 2u8 }
+    else if kind == MK_MB_DIST_TOWER { std.num.clamp(max_dt_height, 1i32, 32i32).to_u8() }
+    else if kind == MK_MB_NUCLEAR { 4u8 }
+    else if kind == MK_MB_LARGE_TANK { 75u8 }
+    else { 1u8 }
+}
+
+/// Returns `(size_x, size_y, size_z)` for a Large Tank `shape_idx` (`0..75`).
+@budget(max_heap_allocs: 0)
+pub fn large_tank_dims(shape_idx: u8) -> (i32, i32, i32) {
+    let idx: i32 = (shape_idx % 75u8).to_i32()
+    let xi: i32 = idx / 25i32
+    let yi: i32 = (idx % 25i32) / 5i32
+    let zi: i32 = idx % 5i32
+    let sx: i32 = 3i32 + xi * 2i32
+    (sx, 3i32 + yi, 3i32 + zi)
+}
+
+/// Returns the Large Tank fluid capacity in mB (`sx * sy * sz * 64_000`).
+@budget(max_heap_allocs: 0)
+pub fn large_tank_capacity(shape_idx: u8) -> i64 {
+    let (sx, sy, sz) = large_tank_dims(shape_idx)
+    (sx * sy * sz).to_i64() * LARGE_TANK_MB_PER_BLOCK
+}
+
+/// Returns the EBF max base recipe EU/t for `shape_idx` (`0` = Cupronickel 32, `1` = Kanthal 128).
+@budget(max_heap_allocs: 0)
+pub fn ebf_coil_max_eu(shape_idx: u8) -> i64 {
+    if shape_idx == 0u8 { 32i64 } else { 128i64 }
+}
+
+/// Returns the Nuclear Reactor grid side length (`5, 7, 9, 11`) for `shape_idx` (`0..4`).
+@budget(max_heap_allocs: 0)
+pub fn nuclear_grid_size(shape_idx: u8) -> u64 {
+    let i: u64 = (shape_idx % 4u8).to_u64()
+    5u64 + 2u64 * i
+}
+
+/// Returns `true` when `(gx, gz)` is an interior (hatch-eligible) cell of Nuclear Reactor `shape_idx`.
+@budget(max_heap_allocs: 0)
+pub fn nuclear_cell_is_interior(shape_idx: u8, gx: i32, gz: i32) -> bool {
+    let i: i32 = (shape_idx % 4u8).to_i32()
+    let rad: i32 = 2i32 + i
+    let x: i32 = gx - rad
+    let xa: i32 = if x < 0i32 { -x } else { x }
+    if xa >= rad { return false }
+    let min_z: i32 = if i != 3i32 {
+        if xa == 0i32 { 0i32 } else { xa - 1i32 }
+    } else {
+        if xa <= 1i32 { 0i32 } else { xa - 2i32 }
+    }
+    let max_z: i32 = 2i32 * rad - min_z
+    gz > min_z && gz < max_z
+}
+
+/// Returns a short UI label for the active shape of a variable-shape multiblock.
+pub fn mb_shape_label(kind: u8, shape_idx: u8) -> str {
+    if kind == MK_MB_EBF {
+        if shape_idx == 0u8 { "Cupronickel (32)" } else { "Kanthal (128)" }
+    } else if kind == MK_MB_DIST_TOWER {
+        let h: u32 = shape_idx.to_u32() + 1u32
+        "Height: ${h}"
+    } else if kind == MK_MB_NUCLEAR {
+        match shape_idx % 4u8 {
+            0u8 => "Small (5x5)",
+            1u8 => "Medium (7x7)",
+            2u8 => "Large (9x9)",
+            _ => "Extreme (11x11)",
+        }
+    } else if kind == MK_MB_LARGE_TANK {
+        let (sx, sy, sz) = large_tank_dims(shape_idx)
+        "${sx}x${sy}x${sz}"
+    } else {
+        ""
+    }
+}
+
+/// Returns the optional `MCRT` `built_multiblock` shape suffix (e.g. `"kanthal_coil"`).
+pub fn mb_shape_adv_suffix(kind: u8, shape_idx: u8) -> str {
+    if kind == MK_MB_EBF {
+        if shape_idx == 0u8 { "cupronickel_coil" } else { "kanthal_coil" }
+    } else {
+        ""
+    }
+}
+
+priv fn mb_put(mut out: Vec<MbCell>, x: i32, y: i32, z: i32, mid: u8, hatches: u16) {
+    if x == 0i32 && y == 0i32 && z == 0i32 { return }
+    let tx: i8 = x.to_i8()
+    let ty: i8 = y.to_i8()
+    let tz: i8 = z.to_i8()
+    let mk: u8 = if mid == MB_CHAIN { MM_CHAIN } else if mid == MB_GLASS { MM_GLASS } else { MM_BLOCK }
+    let bh: u64 = full_hash(mb_member_block_id(mid))
+    let i: u64 = 0u64
+    while i < out.len() {
+        if out[i].tx == tx && out[i].ty == ty && out[i].tz == tz {
+            out[i] = MbCell { tx, ty, tz, mkind: mk, hatches, block_hash: bh, member_id: mid }
+            return
+        }
+        i += 1u64
+    }
+    out.push(MbCell { tx, ty, tz, mkind: mk, hatches, block_hash: bh, member_id: mid })
+}
+
+priv fn mb_3x3(mut out: Vec<MbCell>, y: i32, mid: u8, hollow: bool, hatches: u16) {
+    let x: i32 = -1i32
+    while x <= 1i32 {
+        let z: i32 = 0i32
+        while z <= 2i32 {
+            if !(hollow && x == 0i32 && z == 1i32) {
+                mb_put(mut out, x, y, z, mid, hatches)
+            }
+            z += 1i32
+        }
+        x += 1i32
+    }
+}
+
+priv fn mb_3x3_levels(mut out: Vec<MbCell>, min_y: i32, max_y: i32, mid: u8, hatches: u16, roofed: bool) {
+    let y: i32 = min_y
+    while y <= max_y {
+        let hollow: bool = if roofed { y != min_y && y != max_y } else { y != min_y }
+        let hf: u16 = if y == min_y || y == max_y { hatches } else { 0u16 }
+        mb_3x3(mut out, y, mid, hollow, hf)
+        y += 1i32
+    }
+}
+
+priv fn mb_turbine(mut out: Vec<MbCell>, casing: u8, pipe: u8) {
+    let z: i32 = 0i32
+    while z < 4i32 {
+        let x: i32 = -1i32
+        while x <= 1i32 {
+            let y: i32 = -1i32
+            while y <= 1i32 {
+                if z == 0i32 {
+                    if x != 0i32 || y != 0i32 { mb_put(mut out, x, y, z, casing, HF_FLUID_IN) }
+                } else if z == 3i32 {
+                    let hf: u16 = if x == 0i32 && y == 0i32 { HF_ENERGY_OUT } else { 0u16 }
+                    mb_put(mut out, x, y, z, casing, hf)
+                } else {
+                    mb_put(mut out, x, y, z, pipe, 0u16)
+                }
+                y += 1i32
+            }
+            x += 1i32
+        }
+        z += 1i32
+    }
+}
+
+/// Builds the exact `Vec<MbCell>` template for multiblock `def` and `shape_idx`.
+pub fn mb_build_shape(path: str, kind: u8, shape_idx: u8, max_dt_h: i32) -> Vec<MbCell> {
+    let out: Vec<MbCell> = Vec.with_capacity<MbCell>(64u64)
+    let io_all: u16 = HF_ITEM_IN | HF_ITEM_OUT | HF_FLUID_IN | HF_FLUID_OUT
+    let io_elec: u16 = io_all | HF_ENERGY_IN
+
+    if path == "coke_oven" {
+        mb_3x3_levels(mut out, -1i32, 1i32, MB_BRICKS, io_all, false)
+    } else if path == "steam_blast_furnace" {
+        mb_3x3_levels(mut out, -1i32, 2i32, MB_FIRE_CLAY, io_all, false)
+    } else if kind == MK_MB_EBF {
+        let coil: u8 = if shape_idx == 0u8 { MB_CUPRO_COIL } else { MB_KANTHAL_COIL }
+        mb_3x3(mut out, 0i32, MB_INVAR, false, io_elec)
+        mb_3x3(mut out, 1i32, coil, true, 0u16)
+        mb_3x3(mut out, 2i32, coil, true, 0u16)
+        mb_3x3(mut out, 3i32, MB_INVAR, false, io_elec)
+    } else if kind == MK_MB_BOILER {
+        let hf: u16 = HF_ITEM_IN | HF_FLUID_IN | HF_FLUID_OUT
+        let adv: bool = path == "advanced_large_steam_boiler" || path == "high_pressure_advanced_large_steam_boiler"
+        let hp: bool = path.starts_with("high_pressure_")
+        let wall: u8 = if hp { MB_SS_CLEAN } else { MB_BRONZE_BRICKS }
+        let pipe: u8 = if hp { MB_SS_PIPE } else { MB_BRONZE_PIPE }
+        let bot: i32 = if adv { -2i32 } else { -1i32 }
+        mb_3x3(mut out, bot, MB_INVAR, false, hf)
+        let y: i32 = bot + 1i32
+        while y <= 1i32 {
+            mb_3x3(mut out, y, wall, true, 0u16)
+            mb_put(mut out, 0i32, y, 1i32, pipe, 0u16)
+            y += 1i32
+        }
+        mb_3x3(mut out, 2i32, wall, false, 0u16)
+    } else if path == "steam_quarry" || path == "electric_quarry" {
+        let hf: u16 = if path == "steam_quarry" { HF_ITEM_IN | HF_FLUID_IN | HF_ITEM_OUT } else { HF_ITEM_IN | HF_ITEM_OUT | HF_ENERGY_IN }
+        mb_3x3(mut out, 0i32, MB_STEEL, true, hf)
+        mb_3x3(mut out, 1i32, MB_STEEL, true, hf)
+        let y: i32 = 2i32
+        while y <= 4i32 {
+            mb_put(mut out, -1i32, y, 1i32, MB_STEEL_PIPE, 0u16)
+            mb_put(mut out, 1i32, y, 1i32, MB_STEEL_PIPE, 0u16)
+            y += 1i32
+        }
+        mb_put(mut out, 0i32, 4i32, 1i32, MB_STEEL, 0u16)
+        let cy: i32 = 0i32
+        while cy <= 3i32 {
+            mb_put(mut out, 0i32, cy, 1i32, MB_CHAIN, 0u16)
+            cy += 1i32
+        }
+    } else if path == "oil_drilling_rig" {
+        // Exact upstream LayeredBuilder (controller `#` at i=3, j=4, k=2 -> (k-2, j-4, 3-i)).
+        let hf: u16 = HF_ITEM_IN | HF_FLUID_OUT | HF_ENERGY_IN
+        let rows: [str; 50] = [
+            "C   C", "C   C", "C   C", "CCCCC", "     ", "     ", "     ", "     ", "     ", "     ",
+            "     ", "     ", "     ", "C   C", " HHH ", "     ", "     ", "     ", "     ", "     ",
+            " o o ", " o o ", " o o ", "CoPoC", " oPo ", " oPo ", " oPo ", " oPo ", " oPo ", "CCCCC",
+            "     ", "     ", "     ", "C   C", " H#H ", "     ", "     ", "     ", "     ", "     ",
+            "C   C", "C   C", "C   C", "CCCCC", "     ", "     ", "     ", "     ", "     ", "     ",
+        ]
+        let i: i32 = 0i32
+        while i < 5i32 {
+            let j: i32 = 0i32
+            while j < 10i32 {
+                let s: str = rows[(i * 10i32 + j).to_u64()]
+                let k: i32 = 0i32
+                while k < 5i32 {
+                    let ch: u8 = s.byte(k.to_u64())
+                    let tx: i32 = k - 2i32
+                    let ty: i32 = j - 4i32
+                    let tz: i32 = 3i32 - i
+                    if ch == 67u8 { mb_put(mut out, tx, ty, tz, MB_STEEL, 0u16) }
+                    else if ch == 111u8 { mb_put(mut out, tx, ty, tz, MB_CHAIN, 0u16) }
+                    else if ch == 80u8 { mb_put(mut out, tx, ty, tz, MB_STEEL_PIPE, 0u16) }
+                    else if ch == 72u8 { mb_put(mut out, tx, ty, tz, MB_STEEL, hf) }
+                    k += 1i32
+                }
+                j += 1i32
+            }
+            i += 1i32
+        }
+    } else if path == "vacuum_freezer" {
+        mb_3x3_levels(mut out, -1i32, 2i32, MB_FROSTPROOF, io_elec, true)
+    } else if kind == MK_MB_DIST_TOWER {
+        let mh: i32 = std.num.clamp(max_dt_h, 1i32, 32i32)
+        let h: i32 = std.num.clamp(shape_idx.to_i32() + 1i32, 1i32, mh)
+        let y: i32 = 0i32
+        while y <= h {
+            let hf: u16 = if y == 0i32 { HF_ENERGY_IN | HF_FLUID_IN } else { HF_FLUID_OUT }
+            mb_3x3(mut out, y, MB_SS_CLEAN, y != 0i32, hf)
+            if y != 0i32 { mb_put(mut out, 0i32, y, 1i32, MB_SS_PIPE, 0u16) }
+            y += 1i32
+        }
+    } else if path == "large_diesel_generator" {
+        let z: i32 = 1i32
+        while z < 4i32 {
+            mb_put(mut out, 0i32, 0i32, z, if z < 3i32 { MB_TITANIUM_PIPE } else { MB_TITANIUM }, if z == 3i32 { HF_ENERGY_OUT } else { 0u16 })
+            let x: i32 = -1i32
+            while x <= 1i32 {
+                mb_put(mut out, x, 1i32, z, MB_TITANIUM, 0u16)
+                mb_put(mut out, x, -1i32, z, MB_TITANIUM, 0u16)
+                if x != 0i32 {
+                    mb_put(mut out, x, 0i32, z, MB_TITANIUM, if z < 3i32 { HF_FLUID_IN } else { 0u16 })
+                }
+                x += 1i32
+            }
+            z += 1i32
+        }
+        let y: i32 = -1i32
+        while y <= 1i32 {
+            let x: i32 = -1i32
+            while x <= 1i32 {
+                if x != 0i32 || y != 0i32 { mb_put(mut out, x, y, 0i32, MB_TITANIUM_PIPE, 0u16) }
+                x += 1i32
+            }
+            y += 1i32
+        }
+    } else if path == "large_steam_turbine" {
+        mb_turbine(mut out, MB_SS_CLEAN, MB_SS_PIPE)
+    } else if path == "plasma_turbine" {
+        mb_turbine(mut out, MB_IRIDIUM, MB_IRIDIUM_PIPE)
+    } else if path == "heat_exchanger" {
+        let z: i32 = 0i32
+        while z < 5i32 {
+            let x: i32 = -1i32
+            while x <= 1i32 {
+                let y: i32 = -1i32
+                while y <= 1i32 {
+                    if z > 0i32 && z < 4i32 {
+                        let mid: u8 = if x == 1i32 { MB_INVAR } else if x == 0i32 { MB_SS_PIPE } else { MB_FROSTPROOF }
+                        let hf: u16 = if (y == 1i32 || y == -1i32) && x == 0i32 { HF_ENERGY_IN } else { 0u16 }
+                        mb_put(mut out, x, y, z, mid, hf)
+                    } else if z != 0i32 || x != 0i32 || y != 0i32 {
+                        let hf: u16 = if x == 0i32 {
+                            (if z == 0i32 { HF_ITEM_IN } else { HF_ITEM_OUT }) | HF_ENERGY_IN
+                        } else {
+                            let fout: bool = (x == -1i32) != (z == 0i32)
+                            if fout { HF_FLUID_OUT } else { HF_FLUID_IN }
+                        }
+                        mb_put(mut out, x, y, z, MB_SS_PIPE, hf)
+                    }
+                    y += 1i32
+                }
+                x += 1i32
+            }
+            z += 1i32
+        }
+    } else if path == "pressurizer" {
+        let y: i32 = -1i32
+        while y < 3i32 {
+            let mid: u8 = if y == -1i32 || y == 2i32 { MB_TITANIUM } else { MB_TITANIUM_PIPE }
+            let hf: u16 = if y == -1i32 { HF_ENERGY_IN | HF_FLUID_OUT } else if y == 2i32 { HF_FLUID_IN | HF_ITEM_IN } else { 0u16 }
+            mb_put(mut out, -1i32, y, 1i32, mid, hf)
+            mb_put(mut out, 0i32, y, 1i32, mid, hf)
+            mb_put(mut out, 1i32, y, 1i32, mid, hf)
+            mb_put(mut out, 0i32, y, 2i32, mid, hf)
+            if y != 0i32 { mb_put(mut out, 0i32, y, 0i32, mid, hf) }
+            y += 1i32
+        }
+    } else if path == "implosion_compressor" {
+        let hf: u16 = HF_ITEM_IN | HF_ITEM_OUT | HF_ENERGY_IN
+        mb_3x3(mut out, 0i32, MB_TITANIUM, false, hf)
+        mb_3x3(mut out, 1i32, MB_BLASTPROOF, true, 0u16)
+        mb_3x3(mut out, 2i32, MB_BLASTPROOF, true, 0u16)
+        mb_3x3(mut out, 3i32, MB_TITANIUM, false, 0u16)
+    } else if kind == MK_MB_NUCLEAR {
+        let i: i32 = (shape_idx % 4u8).to_i32()
+        let rad: i32 = 2i32 + i
+        let top_hf: u16 = HF_NUC_ITEM | HF_NUC_FLUID
+        let x: i32 = -rad
+        while x <= rad {
+            let xa: i32 = if x < 0i32 { -x } else { x }
+            let min_z: i32 = if i != 3i32 {
+                if xa == 0i32 { 0i32 } else { xa - 1i32 }
+            } else {
+                if xa <= 1i32 { 0i32 } else { xa - 2i32 }
+            }
+            let max_z: i32 = 2i32 * rad - min_z
+            let z: i32 = min_z
+            while z <= max_z {
+                if !(z == min_z || z == max_z || xa == rad) {
+                    mb_put(mut out, x, -1i32, z, MB_NUC_CASING, 0u16)
+                    mb_put(mut out, x, 0i32, z, MB_NUC_PIPE, 0u16)
+                    mb_put(mut out, x, 1i32, z, MB_NUC_PIPE, 0u16)
+                    mb_put(mut out, x, 2i32, z, MB_NUC_PIPE, 0u16)
+                    mb_put(mut out, x, 3i32, z, MB_NUC_CASING, top_hf)
+                } else {
+                    mb_put(mut out, x, -1i32, z, MB_NUC_CASING, 0u16)
+                    if x != 0i32 || z != 0i32 { mb_put(mut out, x, 0i32, z, MB_NUC_CASING, 0u16) }
+                    mb_put(mut out, x, 1i32, z, MB_NUC_CASING, 0u16)
+                    mb_put(mut out, x, 2i32, z, MB_NUC_CASING, 0u16)
+                    mb_put(mut out, x, 3i32, z, MB_NUC_CASING, 0u16)
+                }
+                z += 1i32
+            }
+            x += 1i32
+        }
+    } else if kind == MK_MB_LARGE_TANK {
+        let (sx, sy, sz) = large_tank_dims(shape_idx)
+        let hx: i32 = sx / 2i32
+        let x: i32 = -hx
+        while x <= hx {
+            let y: i32 = -1i32
+            while y < sy - 1i32 {
+                let z: i32 = 0i32
+                while z < sz {
+                    let lim: i32 = (if x == -hx || x == hx { 1i32 } else { 0i32 })
+                        + (if y == -1i32 || y == sy - 2i32 { 1i32 } else { 0i32 })
+                        + (if z == 0i32 || z == sz - 1i32 { 1i32 } else { 0i32 })
+                    if x != 0i32 || y != 0i32 || z != 0i32 {
+                        if lim == 1i32 { mb_put(mut out, x, y, z, MB_GLASS, HF_LARGE_TANK) }
+                        else if lim >= 2i32 { mb_put(mut out, x, y, z, MB_STEEL, HF_LARGE_TANK) }
+                    }
+                    z += 1i32
+                }
+                y += 1i32
+            }
+            x += 1i32
+        }
+    } else if kind == MK_MB_FUSION {
+        let edge: [[i32; 4]; 7] = [
+            [6i32, 1i32, 0i32, 0i32], [4i32, 3i32, 0i32, 0i32], [3i32, 3i32, 0i32, 0i32],
+            [2i32, 2i32, 0i32, 0i32], [1i32, 2i32, 0i32, 0i32], [1i32, 2i32, 0i32, 0i32],
+            [0i32, 2i32, 0i32, 0i32],
+        ]
+        let center: [[i32; 4]; 7] = [
+            [5i32, 2i32, 0i32, 0i32], [3i32, 2i32, 2i32, 0i32], [2i32, 1i32, 2i32, 2i32],
+            [1i32, 1i32, 2i32, 1i32], [1i32, 1i32, 1i32, 1i32], [0i32, 1i32, 1i32, 1i32],
+            [0i32, 1i32, 1i32, 1i32],
+        ]
+        let hf: u16 = HF_FLUID_IN | HF_FLUID_OUT | HF_ENERGY_IN
+        let y: i32 = -1i32
+        while y <= 1i32 {
+            let i: u64 = 0u64
+            while i < 7u64 {
+                let x: i32 = (i + 1u64).to_i32()
+                let pl: [i32; 4] = if y == 0i32 { center[6u64 - i] } else { edge[6u64 - i] }
+                let z0: i32 = pl[0u64]
+                let z1: i32 = z0 + pl[1u64]
+                let z2: i32 = z1 + pl[2u64]
+                let z3: i32 = z2 + pl[3u64]
+                let z: i32 = z0
+                while z < z3 {
+                    let mid: u8 = if z < z1 || z >= z2 { MB_EV_HULL } else { MB_FUSION_CHAMBER }
+                    mb_put(mut out, x, y, z, mid, 0u16)
+                    mb_put(mut out, -x, y, z, mid, 0u16)
+                    mb_put(mut out, x, y, 14i32 - z, mid, 0u16)
+                    mb_put(mut out, -x, y, 14i32 - z, mid, 0u16)
+                    z += 1i32
+                }
+                i += 1u64
+            }
+            let lmax: i32 = if y == 0i32 { 3i32 } else { 2i32 }
+            let l: i32 = 0i32
+            while l < lmax {
+                if !(y == 0i32 && l == 1i32) {
+                    let cf: u16 = if l == 0i32 { hf } else { 0u16 }
+                    if l != 0i32 || y != 0i32 { mb_put(mut out, 0i32, y, l, MB_EV_HULL, cf) }
+                    mb_put(mut out, 0i32, y, 14i32 - l, MB_EV_HULL, cf)
+                    mb_put(mut out, -7i32 + l, y, 7i32, MB_EV_HULL, cf)
+                    mb_put(mut out, 7i32 - l, y, 7i32, MB_EV_HULL, cf)
+                } else {
+                    mb_put(mut out, 0i32, y, l, MB_FUSION_CHAMBER, 0u16)
+                    mb_put(mut out, 0i32, y, 14i32 - l, MB_FUSION_CHAMBER, 0u16)
+                    mb_put(mut out, -7i32 + l, y, 7i32, MB_FUSION_CHAMBER, 0u16)
+                    mb_put(mut out, 7i32 - l, y, 7i32, MB_FUSION_CHAMBER, 0u16)
+                }
+                l += 1i32
+            }
+            y += 1i32
+        }
+    }
+    out
+}

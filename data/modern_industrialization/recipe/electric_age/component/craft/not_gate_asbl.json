@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "   ",
+    "wAr",
+    "   "
+  ],
+  "key": {
+    "r": "modern_industrialization:resistor",
+    "A": "modern_industrialization:op_amp",
+    "w": "modern_industrialization:aluminum_wire"
+  },
+  "result": {
+    "id": "modern_industrialization:not_gate"
+  }
+}

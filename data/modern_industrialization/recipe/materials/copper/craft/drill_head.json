@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bcp",
+    "GRc",
+    "bGb"
+  ],
+  "key": {
+    "G": "#c:gears/copper",
+    "R": "#c:rods/copper",
+    "b": "modern_industrialization:copper_bolt",
+    "c": "modern_industrialization:copper_curved_plate",
+    "p": "#c:plates/copper"
+  },
+  "result": {
+    "id": "modern_industrialization:copper_drill_head"
+  }
+}

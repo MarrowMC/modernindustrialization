@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "P",
+    "P",
+    "I"
+  ],
+  "key": {
+    "I": "#c:rods/copper",
+    "P": "modern_industrialization:copper_curved_plate"
+  },
+  "result": {
+    "id": "modern_industrialization:copper_blade",
+    "count": 4
+  }
+}

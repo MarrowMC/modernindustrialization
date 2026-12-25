@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:tiny_dusts/emerald",
+    "y": "modern_industrialization:emerald_tiny_dust"
+  },
+  "result": {
+    "id": "modern_industrialization:emerald_dust"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " c ",
+    "BCB",
+    "ppp"
+  ],
+  "key": {
+    "B": "modern_industrialization:silicon_battery",
+    "c": "modern_industrialization:electronic_circuit",
+    "C": "modern_industrialization:advanced_machine_casing",
+    "p": "modern_industrialization:electrum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:advanced_machine_hull"
+  }
+}

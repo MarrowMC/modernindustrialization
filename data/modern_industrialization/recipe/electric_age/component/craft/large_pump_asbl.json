@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "rMr",
+    "CrC"
+  ],
+  "key": {
+    "C": "modern_industrialization:electronic_circuit",
+    "r": "modern_industrialization:aluminum_rotor",
+    "M": "modern_industrialization:large_motor",
+    "p": "modern_industrialization:pump"
+  },
+  "result": {
+    "id": "modern_industrialization:large_pump"
+  }
+}

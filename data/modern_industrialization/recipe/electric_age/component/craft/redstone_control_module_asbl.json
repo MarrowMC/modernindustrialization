@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "dtd",
+    "rcr",
+    "ibi"
+  ],
+  "key": {
+    "d": "minecraft:redstone",
+    "t": "minecraft:redstone_torch",
+    "c": "modern_industrialization:capacitor",
+    "r": "modern_industrialization:resistor",
+    "b": "modern_industrialization:analog_circuit_board",
+    "i": "modern_industrialization:inductor"
+  },
+  "result": {
+    "id": "modern_industrialization:redstone_control_module"
+  }
+}

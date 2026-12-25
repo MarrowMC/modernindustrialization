@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PCP",
+    "GHG",
+    "ccc"
+  ],
+  "key": {
+    "H": "modern_industrialization:basic_machine_hull",
+    "P": "modern_industrialization:pump",
+    "G": "#c:gears/tin",
+    "c": "modern_industrialization:tin_cable",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:lv_diesel_generator"
+  }
+}

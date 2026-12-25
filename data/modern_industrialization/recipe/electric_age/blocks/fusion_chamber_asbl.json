@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ChC",
+    "LHL",
+    "ChC"
+  ],
+  "key": {
+    "C": "modern_industrialization:superconductor_coil",
+    "h": "modern_industrialization:large_heat_exchanger",
+    "L": "modern_industrialization:nuclear_alloy_large_plate",
+    "H": "modern_industrialization:plasma_handling_iridium_machine_casing"
+  },
+  "result": {
+    "id": "modern_industrialization:fusion_chamber"
+  }
+}

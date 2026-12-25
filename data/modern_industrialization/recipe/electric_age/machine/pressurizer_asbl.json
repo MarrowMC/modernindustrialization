@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pcp",
+    "PHP",
+    "pCp"
+  ],
+  "key": {
+    "p": "modern_industrialization:advanced_pump",
+    "H": "modern_industrialization:turbo_machine_hull",
+    "c": "modern_industrialization:digital_circuit",
+    "P": "modern_industrialization:titanium_machine_casing_pipe",
+    "C": "modern_industrialization:aluminum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:pressurizer"
+  }
+}

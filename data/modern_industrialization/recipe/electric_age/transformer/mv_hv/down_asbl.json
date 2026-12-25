@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "O O",
+    "OHO",
+    " I "
+  ],
+  "key": {
+    "H": "modern_industrialization:advanced_machine_hull",
+    "I": "modern_industrialization:aluminum_cable",
+    "O": "modern_industrialization:electrum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:hv_mv_transformer"
+  }
+}

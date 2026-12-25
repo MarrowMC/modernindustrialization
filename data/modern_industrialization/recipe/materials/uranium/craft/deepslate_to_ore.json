@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:deepslate_uranium_ore"
+  ],
+  "result": {
+    "id": "modern_industrialization:uranium_ore"
+  }
+}

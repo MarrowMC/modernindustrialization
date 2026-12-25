@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:tiny_dusts/soldering_alloy",
+    "y": "modern_industrialization:soldering_alloy_tiny_dust"
+  },
+  "result": {
+    "id": "modern_industrialization:soldering_alloy_dust"
+  }
+}

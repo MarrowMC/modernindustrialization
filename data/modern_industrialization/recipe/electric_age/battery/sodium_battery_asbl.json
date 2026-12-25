@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cac",
+    "BrB",
+    "BrB"
+  ],
+  "key": {
+    "a": "#c:plates/battery_alloy",
+    "c": "modern_industrialization:aluminum_cable",
+    "B": "modern_industrialization:battery_alloy_curved_plate",
+    "r": "#c:dusts/sodium"
+  },
+  "result": {
+    "id": "modern_industrialization:sodium_battery"
+  }
+}

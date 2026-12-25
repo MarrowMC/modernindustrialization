@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pCp",
+    "rHr",
+    "mcm"
+  ],
+  "key": {
+    "C": "modern_industrialization:digital_circuit",
+    "m": "modern_industrialization:advanced_motor",
+    "H": "modern_industrialization:turbo_machine_hull",
+    "p": "#modern_industrialization:fluid_pipes",
+    "r": "modern_industrialization:stainless_steel_rotor",
+    "c": "modern_industrialization:aluminum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:hv_steam_turbine"
+  }
+}

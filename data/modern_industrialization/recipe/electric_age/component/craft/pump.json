@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "rmr",
+    "brb"
+  ],
+  "key": {
+    "m": "modern_industrialization:motor",
+    "r": "modern_industrialization:tin_rotor",
+    "p": "#modern_industrialization:fluid_pipes",
+    "b": "modern_industrialization:tin_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:pump"
+  }
+}

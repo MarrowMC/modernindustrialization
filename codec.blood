@@ -1,0 +1,722 @@
+namespace modernindustrialization
+
+// Versioned, fail-closed `MISV` v1 world save/load codec, bounded
+// server-authoritative `NetC2s` / `NetS2c` wire codec, and the pure
+// conservation-verified container slot-click engine.
+
+/// `MISV` v1 save magic (`"MISV"` LE).
+pub const MISV_MAGIC: u32 = 0x5653_494Du32
+/// `MISV` format version.
+pub const MISV_VERSION: u32 = 1u32
+/// Upper bound on saved machines/storages/pipes/specials to prevent OOM on corrupt blobs.
+priv const SAVE_MAX_NODES: u64 = 65_536u64
+/// Upper bound on saved external `MCP1` entries.
+priv const SAVE_MAX_METAS: u64 = 16_384u64
+/// Upper bound on one saved `MCP1` payload.
+priv const SAVE_MAX_META_BYTES: u64 = 65_536u64
+
+/// Click kind: left-click (pickup all / place all / swap / merge).
+pub const CK_LEFT: u8 = 0u8
+/// Click kind: right-click (pickup half / place one).
+pub const CK_RIGHT: u8 = 1u8
+/// Click kind: shift-click (quick-move).
+pub const CK_SHIFT: u8 = 2u8
+/// Click kind: hotbar number-key swap (`arg` = `0..=8`).
+pub const CK_HOTBAR: u8 = 3u8
+/// Click kind: drop (`arg` = `0` single, `1` full stack).
+pub const CK_DROP: u8 = 4u8
+/// Click kind: double-click gather matching (`PickupAllMatching`).
+pub const CK_GATHER: u8 = 5u8
+
+/// Slot area: player inventory (`0..36`).
+pub const SR_PLAYER: u8 = 0u8
+/// Slot area: machine item slot (`0..27`).
+pub const SR_MACHINE: u8 = 1u8
+/// Slot area: Forge Hammer (`0` = input, `1` = hammer).
+pub const SR_FH: u8 = 2u8
+/// Slot area: machine right-side `SlotPanel` (`0`=redstone, `1`=upgrade, `2`=hull, `3`=overdrive).
+pub const SR_PANEL: u8 = 3u8
+/// Slot area: pipe connection motor upgrade (`0`).
+pub const SR_PIPE_UPG: u8 = 4u8
+
+/// S2C packet tag: open local config screen.
+pub const S2C_OPEN_CONFIG: u8 = 1u8
+
+/// Client-to-server action packet (all fields validated server-side).
+@derive(Copy, Eq)
+pub enum MiC2s {
+    /// Item slot click (`area`, `slot`, `click_kind`, `arg`).
+    SlotClick { session: u32, area: u8, slot: u8, kind: u8, arg: u8 }
+    /// Machine fluid slot click (fill/drain with carried bucket or tank; `right` = lock toggle if empty).
+    FluidClick { session: u32, slot: u8, right: bool }
+    /// Toggle lock on one machine item (`is_fluid = false`) or fluid (`is_fluid = true`) slot.
+    ToggleLock { session: u32, is_fluid: bool, slot: u8 }
+    /// Toggle lock-all on the open machine.
+    ToggleLockAll { session: u32 }
+    /// Toggle auto-extract (`is_fluid = false` items, `true` fluids).
+    ToggleAutoExt { session: u32, is_fluid: bool }
+    /// Change multiblock `shape_idx` by `delta` (`line` = 0..2 for Large Tank X/Y/Z).
+    ShapeDelta { session: u32, line: u8, delta: i8 }
+    /// Select a Forge Hammer recipe index (`0..181`).
+    FhSelect { session: u32, rec_idx: u16 }
+    /// Craft the selected Forge Hammer recipe (`all = true` for shift-click).
+    FhCraft { session: u32, all: bool }
+    /// Cycle pipe connection mode (`IN -> OUT -> IN_OUT -> IN`).
+    PipeMode { session: u32 }
+    /// Adjust pipe connection priority (`is_extract`, `delta` in `-10..=10`).
+    PipePrio { session: u32, is_extract: bool, delta: i8 }
+    /// Toggle item pipe whitelist/blacklist.
+    PipeWhitelist { session: u32 }
+    /// Set/clear one of the 21 ghost filter slots from the carried stack.
+    PipeFilter { session: u32, idx: u8 }
+    /// Request closing the active screen and refunding carried stack.
+    CloseScreen { session: u32 }
+    /// Toggle `activated` on chest (`slot = 0`, jetpack/gravi) or mainhand (`slot = 1`, steam drill 3x3).
+    ToggleActivate { slot: u8 }
+    /// Jetpack jump/sprint/sneak input bitmask (`1`=up, `2`=forward, `4`=sneak).
+    JetpackInput { mask: u8 }
+    /// Switch active config (client-requested, op-gated for server fields).
+    SaveConfig { fe_per_eu: i32, steam_per_water: i32, base_pipe: i32, flags: u32 }
+}
+
+priv fn u32_from_i32(v: i32) -> u32 { (v.to_i64() & 0xFFFF_FFFFi64).to_u32() }
+priv fn i32_from_u32(u: u32) -> i32 {
+    if u >= 0x8000_0000u32 { (u.to_i64() - 0x1_0000_0000i64).to_i32() } else { u.to_i32() }
+}
+priv fn u8_from_i8(v: i8) -> u8 { (v.to_i32() & 0xFFi32).to_u8() }
+priv fn i8_from_u8(u: u8) -> i8 {
+    if u >= 128u8 { (u.to_i32() - 256i32).to_i8() } else { u.to_i8() }
+}
+
+/// Encodes `pkt` into `dst` (needs `>= 24` bytes). Returns byte count written (`0` on error).
+@budget(max_heap_allocs: 0)
+pub fn encode_c2s(pkt: MiC2s, mut dst: [u8]) -> u64 {
+    if dst.len() < 24u64 { return 0u64 }
+    match pkt {
+        .SlotClick { session, area, slot, kind, arg } => {
+            dst[0u64] = 1u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = area; dst[6u64] = slot; dst[7u64] = kind; dst[8u64] = arg; 9u64
+        }
+        .FluidClick { session, slot, right } => {
+            dst[0u64] = 2u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = slot; dst[6u64] = if right { 1u8 } else { 0u8 }; 7u64
+        }
+        .ToggleLock { session, is_fluid, slot } => {
+            dst[0u64] = 3u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = if is_fluid { 1u8 } else { 0u8 }; dst[6u64] = slot; 7u64
+        }
+        .ToggleLockAll { session } => { dst[0u64] = 4u8; wire.put_u32_le(mut dst, 1u64, session); 5u64 }
+        .ToggleAutoExt { session, is_fluid } => {
+            dst[0u64] = 5u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = if is_fluid { 1u8 } else { 0u8 }; 6u64
+        }
+        .ShapeDelta { session, line, delta } => {
+            dst[0u64] = 6u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = line; dst[6u64] = u8_from_i8(delta); 7u64
+        }
+        .FhSelect { session, rec_idx } => {
+            dst[0u64] = 7u8; wire.put_u32_le(mut dst, 1u64, session)
+            wire.put_u16_le(mut dst, 5u64, rec_idx); 7u64
+        }
+        .FhCraft { session, all } => {
+            dst[0u64] = 8u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = if all { 1u8 } else { 0u8 }; 6u64
+        }
+        .PipeMode { session } => { dst[0u64] = 9u8; wire.put_u32_le(mut dst, 1u64, session); 5u64 }
+        .PipePrio { session, is_extract, delta } => {
+            dst[0u64] = 10u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = if is_extract { 1u8 } else { 0u8 }; dst[6u64] = u8_from_i8(delta); 7u64
+        }
+        .PipeWhitelist { session } => { dst[0u64] = 11u8; wire.put_u32_le(mut dst, 1u64, session); 5u64 }
+        .PipeFilter { session, idx } => {
+            dst[0u64] = 12u8; wire.put_u32_le(mut dst, 1u64, session)
+            dst[5u64] = idx; 6u64
+        }
+        .CloseScreen { session } => { dst[0u64] = 13u8; wire.put_u32_le(mut dst, 1u64, session); 5u64 }
+        .ToggleActivate { slot } => { dst[0u64] = 14u8; dst[1u64] = slot; 2u64 }
+        .JetpackInput { mask } => { dst[0u64] = 15u8; dst[1u64] = mask & 7u8; 2u64 }
+        .SaveConfig { fe_per_eu, steam_per_water, base_pipe, flags } => {
+            dst[0u64] = 16u8
+            wire.put_u32_le(mut dst, 1u64, u32_from_i32(fe_per_eu))
+            wire.put_u32_le(mut dst, 5u64, u32_from_i32(steam_per_water))
+            wire.put_u32_le(mut dst, 9u64, u32_from_i32(base_pipe))
+            wire.put_u32_le(mut dst, 13u64, flags)
+            17u64
+        }
+    }
+}
+
+/// Strictly decodes a `MiC2s` packet, rejecting unknown tags, wrong lengths, and out-of-range fields.
+@budget(max_heap_allocs: 0)
+pub fn decode_c2s(src: [u8]) -> Option<MiC2s> {
+    if src.is_empty() || src.len() > 64u64 { return .None }
+    match src[0u64] {
+        1u8 => {
+            if src.len() != 9u64 { return .None }
+            let reg: u8 = src[5u64]; let sl: u8 = src[6u64]; let k: u8 = src[7u64]; let a: u8 = src[8u64]
+            if reg > SR_PIPE_UPG || sl >= 36u8 || k > CK_GATHER { return .None }
+            if k == CK_HOTBAR && a > 8u8 { return .None }
+            if k == CK_DROP && a > 1u8 { return .None }
+            .Some(.SlotClick { session: wire.get_u32_le(src, 1u64), area: reg, slot: sl, kind: k, arg: a })
+        }
+        2u8 => {
+            if src.len() != 7u64 || src[5u64] >= 12u8 || src[6u64] > 1u8 { return .None }
+            .Some(.FluidClick { session: wire.get_u32_le(src, 1u64), slot: src[5u64], right: src[6u64] == 1u8 })
+        }
+        3u8 => {
+            if src.len() != 7u64 || src[5u64] > 1u8 || src[6u64] >= 27u8 { return .None }
+            .Some(.ToggleLock { session: wire.get_u32_le(src, 1u64), is_fluid: src[5u64] == 1u8, slot: src[6u64] })
+        }
+        4u8 => if src.len() == 5u64 { .Some(.ToggleLockAll { session: wire.get_u32_le(src, 1u64) }) } else { .None },
+        5u8 => if src.len() == 6u64 && src[5u64] <= 1u8 { .Some(.ToggleAutoExt { session: wire.get_u32_le(src, 1u64), is_fluid: src[5u64] == 1u8 }) } else { .None },
+        6u8 => {
+            if src.len() != 7u64 || src[5u64] > 2u8 { return .None }
+            let d: i8 = i8_from_u8(src[6u64])
+            if d < -10i8 || d > 10i8 || d == 0i8 { return .None }
+            .Some(.ShapeDelta { session: wire.get_u32_le(src, 1u64), line: src[5u64], delta: d })
+        }
+        7u8 => if src.len() == 7u64 { .Some(.FhSelect { session: wire.get_u32_le(src, 1u64), rec_idx: wire.get_u16_le(src, 5u64) }) } else { .None },
+        8u8 => if src.len() == 6u64 && src[5u64] <= 1u8 { .Some(.FhCraft { session: wire.get_u32_le(src, 1u64), all: src[5u64] == 1u8 }) } else { .None },
+        9u8 => if src.len() == 5u64 { .Some(.PipeMode { session: wire.get_u32_le(src, 1u64) }) } else { .None },
+        10u8 => {
+            if src.len() != 7u64 || src[5u64] > 1u8 { return .None }
+            let d: i8 = i8_from_u8(src[6u64])
+            if d < -10i8 || d > 10i8 || d == 0i8 { return .None }
+            .Some(.PipePrio { session: wire.get_u32_le(src, 1u64), is_extract: src[5u64] == 1u8, delta: d })
+        }
+        11u8 => if src.len() == 5u64 { .Some(.PipeWhitelist { session: wire.get_u32_le(src, 1u64) }) } else { .None },
+        12u8 => if src.len() == 6u64 && src[5u64] < 21u8 { .Some(.PipeFilter { session: wire.get_u32_le(src, 1u64), idx: src[5u64] }) } else { .None },
+        13u8 => if src.len() == 5u64 { .Some(.CloseScreen { session: wire.get_u32_le(src, 1u64) }) } else { .None },
+        14u8 => if src.len() == 2u64 && src[1u64] <= 1u8 { .Some(.ToggleActivate { slot: src[1u64] }) } else { .None },
+        15u8 => if src.len() == 2u64 && (src[1u64] & 0xF8u8) == 0u8 { .Some(.JetpackInput { mask: src[1u64] }) } else { .None },
+        16u8 => {
+            if src.len() != 17u64 { return .None }
+            .Some(.SaveConfig {
+                fe_per_eu: i32_from_u32(wire.get_u32_le(src, 1u64)),
+                steam_per_water: i32_from_u32(wire.get_u32_le(src, 5u64)),
+                base_pipe: i32_from_u32(wire.get_u32_le(src, 9u64)),
+                flags: wire.get_u32_le(src, 13u64),
+            })
+        }
+        _ => .None,
+    }
+}
+
+/// Pure, strictly conserving single-slot click (LMB/RMB/Drop) between `slot` and `carried`.
+/// Returns the stack to drop in-world (non-empty only for `CK_DROP`).
+@budget(max_heap_allocs: 0)
+pub fn apply_basic_slot_click(
+    mut slot: MiStack,
+    mut carried: MiStack,
+    kind: u8,
+    arg: u8,
+    allow_insert: bool,
+    slot_cap: u32,
+    slot_ms: u32,
+    carried_ms: u32,
+) -> MiStack {
+    let lim_c: u32 = if slot_cap < carried_ms { slot_cap } else { carried_ms }
+    if kind == CK_DROP {
+        if slot.is_empty() { return MiStack.empty() }
+        let take: u32 = if arg == 1u8 { slot.count } else { 1u32 }
+        let drop: MiStack = MiStack.new(slot.item_hash, slot.meta_id, take)
+        slot = MiStack.new(slot.item_hash, slot.meta_id, slot.count - take)
+        return drop
+    }
+    if kind == CK_LEFT || kind == CK_GATHER {
+        if carried.is_empty() {
+            carried = slot
+            slot = MiStack.empty()
+        } else if slot.is_empty() {
+            if allow_insert && lim_c > 0u32 {
+                let take: u32 = if carried.count < lim_c { carried.count } else { lim_c }
+                slot = MiStack.new(carried.item_hash, carried.meta_id, take)
+                carried = MiStack.new(carried.item_hash, carried.meta_id, carried.count - take)
+            }
+        } else if stack_same(slot, carried) {
+            if allow_insert && slot.count < lim_c {
+                let room: u32 = lim_c - slot.count
+                let take: u32 = if carried.count < room { carried.count } else { room }
+                slot = MiStack.new(slot.item_hash, slot.meta_id, slot.count + take)
+                carried = MiStack.new(carried.item_hash, carried.meta_id, carried.count - take)
+            } else if !allow_insert && carried.count < slot_ms {
+                // Output slot: merge into cursor if it fits!
+                let room: u32 = slot_ms - carried.count
+                let take: u32 = if slot.count < room { slot.count } else { room }
+                carried = MiStack.new(carried.item_hash, carried.meta_id, carried.count + take)
+                slot = MiStack.new(slot.item_hash, slot.meta_id, slot.count - take)
+            }
+        } else if allow_insert && carried.count <= lim_c {
+            let tmp: MiStack = slot
+            slot = carried
+            carried = tmp
+        }
+        return MiStack.empty()
+    }
+    if kind == CK_RIGHT {
+        if carried.is_empty() {
+            if !slot.is_empty() {
+                let half: u32 = (slot.count + 1u32) / 2u32
+                carried = MiStack.new(slot.item_hash, slot.meta_id, half)
+                slot = MiStack.new(slot.item_hash, slot.meta_id, slot.count - half)
+            }
+        } else if slot.is_empty() {
+            if allow_insert && lim_c >= 1u32 {
+                slot = MiStack.new(carried.item_hash, carried.meta_id, 1u32)
+                carried = MiStack.new(carried.item_hash, carried.meta_id, carried.count - 1u32)
+            }
+        } else if stack_same(slot, carried) {
+            if allow_insert && slot.count < lim_c {
+                slot = MiStack.new(slot.item_hash, slot.meta_id, slot.count + 1u32)
+                carried = MiStack.new(carried.item_hash, carried.meta_id, carried.count - 1u32)
+            }
+        } else if allow_insert && carried.count <= lim_c {
+            let tmp: MiStack = slot
+            slot = carried
+            carried = tmp
+        }
+    }
+    MiStack.empty()
+}
+
+// ---------------------------------------------------------------------------
+// MISV v1 binary save/load
+// ---------------------------------------------------------------------------
+
+priv fn wb_i32(mut b: std.bytes.Bytes, v: i32) { b.push_u32_le(u32_from_i32(v)) }
+priv fn wb_i64(mut b: std.bytes.Bytes, v: i64) {
+    let u: u64 = if v < 0i64 { 0u64 } else { v.to_u64() }
+    b.push_u64_le(u)
+}
+priv fn wb_coord(mut b: std.bytes.Bytes, c: BlockCoord) {
+    wb_i32(mut b, c.dim); wb_i32(mut b, c.x); wb_i32(mut b, c.y); wb_i32(mut b, c.z)
+}
+priv fn wb_stack(mut b: std.bytes.Bytes, s: MiStack) {
+    b.push_u64_le(s.item_hash); b.push_u32_le(s.meta_id); b.push_u32_le(s.count)
+}
+priv fn wb_milli(mut b: std.bytes.Bytes, f: f64) {
+    let v: i64 = if f <= 0.0f64 { 0i64 } else if f >= 1e12f64 { 1_000_000_000_000_000i64 } else { (f * 1000.0f64).to_i64() }
+    b.push_u64_le(v.to_u64())
+}
+
+@derive(Copy, Eq)
+priv struct Rd { pub off: u64, pub ok: bool }
+priv fn rd_u8(src: [u8], mut r: Rd) -> u8 {
+    if !r.ok || r.off + 1u64 > src.len() { r.ok = false; return 0u8 }
+    let v: u8 = src[r.off]; r.off += 1u64; v
+}
+priv fn rd_u32(src: [u8], mut r: Rd) -> u32 {
+    if !r.ok || r.off + 4u64 > src.len() { r.ok = false; return 0u32 }
+    let v: u32 = wire.get_u32_le(src, r.off); r.off += 4u64; v
+}
+priv fn rd_u64(src: [u8], mut r: Rd) -> u64 {
+    if !r.ok || r.off + 8u64 > src.len() { r.ok = false; return 0u64 }
+    let v: u64 = wire.get_u64_le(src, r.off); r.off += 8u64; v
+}
+priv fn rd_i32(src: [u8], mut r: Rd) -> i32 { i32_from_u32(rd_u32(src, mut r)) }
+priv fn rd_i64_nn(src: [u8], mut r: Rd) -> i64 {
+    let u: u64 = rd_u64(src, mut r)
+    if u > 0x7FFF_FFFF_FFFF_FFFFu64 { r.ok = false; 0i64 } else { u.to_i64() }
+}
+priv fn rd_coord(src: [u8], mut r: Rd) -> BlockCoord {
+    BlockCoord.new(rd_i32(src, mut r), rd_i32(src, mut r), rd_i32(src, mut r), rd_i32(src, mut r))
+}
+priv fn rd_stack(src: [u8], mut r: Rd) -> MiStack {
+    let h: u64 = rd_u64(src, mut r); let m: u32 = rd_u32(src, mut r); let c: u32 = rd_u32(src, mut r)
+    if c > 65536u32 { r.ok = false; return MiStack.empty() }
+    MiStack.new(h, m, c)
+}
+priv fn rd_milli(src: [u8], mut r: Rd) -> f64 {
+    let u: u64 = rd_u64(src, mut r)
+    if u > 1_000_000_000_000_000u64 { 0.0f64 } else { u.to_f64() * 0.001f64 }
+}
+
+/// Encodes `w` (and exported `MCP1` `metas`) into a `MISV` v1 byte vector.
+pub fn encode_world_save(cat: MiCatalog, w: MiWorld, metas: Vec<(u32, Vec<u8>)>) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+    b.push_u32_le(MISV_MAGIC)
+    b.push_u32_le(MISV_VERSION)
+
+    // Machines (keyed by block hash so table reordering never corrupts saves).
+    b.push_u32_le(w.machines.len().to_u32())
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        let m: view MachineNode = w.machines[i]
+        wb_coord(mut b, m.pos)
+        b.push_u64_le(cat.machines[m.def_idx.to_u64()].hash)
+        b.push_byte(m.facing)
+        b.push_byte(m.output_dir)
+        let fl: u8 = (if m.ext_items { 1u8 } else { 0u8 })
+            | (if m.ext_fluids { 2u8 } else { 0u8 })
+            | (if m.has_rs_mod { 4u8 } else { 0u8 })
+            | (if m.rs_low { 8u8 } else { 0u8 })
+            | (if m.has_overdrive { 16u8 } else { 0u8 })
+            | (if m.active { 32u8 } else { 0u8 })
+        b.push_byte(fl)
+        b.push_byte(m.hull_tier)
+        b.push_byte(m.shape_idx)
+        wb_stack(mut b, m.upgrade)
+        wb_i64(mut b, m.eu)
+        wb_i32(mut b, m.active_recipe)
+        wb_i64(mut b, m.used_eu)
+        wb_i64(mut b, m.recipe_eu_total)
+        wb_i64(mut b, m.recipe_max_eu)
+        wb_i32(mut b, m.eff_ticks)
+        wb_i32(mut b, m.max_eff_ticks)
+        b.push_u32_le(m.oc_ticks)
+        wb_milli(mut b, m.temp)
+        wb_i64(mut b, m.burn_eu_buf)
+        wb_i64(mut b, m.burn_item_total)
+        wb_i64(mut b, m.steam_buf[0u64]); wb_i64(mut b, m.steam_buf[1u64])
+        wb_i64(mut b, m.steam_buf[2u64]); wb_i64(mut b, m.steam_buf[3u64])
+        b.push_u32_le(m.aux_ticks)
+        b.push_u32_le(m.owner_pid)
+        wb_i32(mut b, m.nuc_rem_desint)
+        wb_milli(mut b, m.nuc_abs_avg)
+        wb_milli(mut b, m.nuc_flux_avg)
+        wb_milli(mut b, m.nuc_eu_avg)
+        wb_milli(mut b, m.nuc_prod_avg)
+        b.push_byte(m.items.len().to_u8())
+        let s: u64 = 0u64
+        while s < m.items.len() {
+            wb_stack(mut b, m.items[s].stack)
+            b.push_u64_le(m.items[s].lock_hash)
+            b.push_byte(if m.items[s].locked { 1u8 } else { 0u8 })
+            s += 1u64
+        }
+        b.push_byte(m.fluids.len().to_u8())
+        s = 0u64
+        while s < m.fluids.len() {
+            b.push_u64_le(m.fluids[s].fluid_hash)
+            wb_i64(mut b, m.fluids[s].amount)
+            b.push_byte(if m.fluids[s].locked { 1u8 } else { 0u8 })
+            s += 1u64
+        }
+        i += 1u64
+    }
+
+    // Storages (tanks & barrels).
+    b.push_u32_le(w.storages.len().to_u32())
+    i = 0u64
+    while i < w.storages.len() {
+        let st: StorageNode = w.storages[i]
+        wb_coord(mut b, st.pos)
+        b.push_byte(st.spec_idx)
+        b.push_u64_le(st.res_hash)
+        b.push_u32_le(st.meta_id)
+        wb_i64(mut b, st.amount)
+        b.push_byte(if st.locked { 1u8 } else { 0u8 })
+        i += 1u64
+    }
+
+    // Pipes.
+    b.push_u32_le(w.pipes.len().to_u32())
+    i = 0u64
+    while i < w.pipes.len() {
+        let p: view PipeBlockNode = w.pipes[i]
+        wb_coord(mut b, p.pos)
+        b.push_u32_le(p.camo_state)
+        let s: u64 = 0u64
+        while s < 3u64 {
+            let sl: PipeSlot = p.slots[s]
+            b.push_byte(sl.pipe_type)
+            if sl.pipe_type != PIPE_NONE {
+                b.push_u64_le(sl.fluid_hash)
+                wb_i64(mut b, sl.fluid_amt)
+                wb_i64(mut b, sl.eu)
+                let f: u64 = 0u64
+                while f < 6u64 {
+                    let cn: PipeConn = sl.conns[f]
+                    b.push_byte(cn.mode)
+                    b.push_byte(if cn.whitelist { 1u8 } else { 0u8 })
+                    wb_i32(mut b, cn.ins_prio)
+                    wb_i32(mut b, cn.ext_prio)
+                    wb_stack(mut b, cn.upgrade)
+                    let k: u64 = 0u64
+                    let fmask: u32 = 0u32
+                    while k < 21u64 {
+                        if cn.filter[k] != 0u64 { fmask = fmask | (1u32 << k.to_u32()) }
+                        k += 1u64
+                    }
+                    b.push_u32_le(fmask)
+                    k = 0u64
+                    while k < 21u64 {
+                        if cn.filter[k] != 0u64 { b.push_u64_le(cn.filter[k]) }
+                        k += 1u64
+                    }
+                    f += 1u64
+                }
+            }
+            s += 1u64
+        }
+        i += 1u64
+    }
+
+    // Specials.
+    b.push_u32_le(w.specials.len().to_u32())
+    i = 0u64
+    while i < w.specials.len() {
+        wb_coord(mut b, w.specials[i].pos)
+        b.push_byte(w.specials[i].kind)
+        i += 1u64
+    }
+
+    // Player stats.
+    b.push_u32_le(w.stats.len().to_u32())
+    i = 0u64
+    while i < w.stats.len() {
+        let ps: PlayerStats = w.stats[i]
+        b.push_u32_le(ps.player_id)
+        b.push_u64_le(ps.items_produced)
+        b.push_u64_le(ps.recipes_done)
+        b.push_byte(if ps.got_guidebook { 1u8 } else { 0u8 })
+        i += 1u64
+    }
+
+    // Exported external MCP1 metadata entries.
+    let mn: u64 = if metas.len() > SAVE_MAX_METAS { SAVE_MAX_METAS } else { metas.len() }
+    b.push_u32_le(mn.to_u32())
+    i = 0u64
+    while i < mn {
+        b.push_u32_le(metas[i].0)
+        b.push_u32_le(metas[i].1.len().to_u32())
+        b.push_bytes(metas[i].1.view_of())
+        i += 1u64
+    }
+
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// Decodes a `MISV` v1 save blob, failing closed (`.None`) on any corruption, truncation, or trailing bytes.
+pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(MiWorld, Vec<(u32, Vec<u8>)>)> {
+    if src.len() < 32u64 || src.len() > MI_SAVE_MAX_BYTES { return .None }
+    let r: Rd = Rd { off: 0u64, ok: true }
+    if rd_u32(src, mut r) != MISV_MAGIC || rd_u32(src, mut r) != MISV_VERSION { return .None }
+
+    let w: MiWorld = MiWorld.new()
+    let mc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || mc > SAVE_MAX_NODES { return .None }
+    let i: u64 = 0u64
+    while i < mc {
+        let pos: BlockCoord = rd_coord(src, mut r)
+        let bh: u64 = rd_u64(src, mut r)
+        let facing: u8 = rd_u8(src, mut r)
+        let out_d: u8 = rd_u8(src, mut r)
+        let fl: u8 = rd_u8(src, mut r)
+        let hull: u8 = rd_u8(src, mut r)
+        let sidx: u8 = rd_u8(src, mut r)
+        let upg: MiStack = rd_stack(src, mut r)
+        let eu: i64 = rd_i64_nn(src, mut r)
+        let arec: i32 = rd_i32(src, mut r)
+        let used_eu: i64 = rd_i64_nn(src, mut r)
+        let rec_tot: i64 = rd_i64_nn(src, mut r)
+        let rec_max: i64 = rd_i64_nn(src, mut r)
+        let eff: i32 = rd_i32(src, mut r)
+        let meff: i32 = rd_i32(src, mut r)
+        let oc: u32 = rd_u32(src, mut r)
+        let temp: f64 = rd_milli(src, mut r)
+        let bbuf: i64 = rd_i64_nn(src, mut r)
+        let btot: i64 = rd_i64_nn(src, mut r)
+        let sb0: i64 = rd_i64_nn(src, mut r); let sb1: i64 = rd_i64_nn(src, mut r)
+        let sb2: i64 = rd_i64_nn(src, mut r); let sb3: i64 = rd_i64_nn(src, mut r)
+        let aux: u32 = rd_u32(src, mut r)
+        let owner: u32 = rd_u32(src, mut r)
+        let nrem: i32 = rd_i32(src, mut r)
+        let nabs: f64 = rd_milli(src, mut r)
+        let nflx: f64 = rd_milli(src, mut r)
+        let neu: f64 = rd_milli(src, mut r)
+        let nprd: f64 = rd_milli(src, mut r)
+        let ic: u64 = rd_u8(src, mut r).to_u64()
+        if !r.ok || ic > 32u64 { return .None }
+        let .Some(di) = cat_find_machine(cat, bh) else { return .None }
+        let m: MachineNode = machine_node_new(cat, pos, di, facing, owner)
+        m.output_dir = if out_d < 6u8 { out_d } else { DIR_NORTH }
+        m.ext_items = (fl & 1u8) != 0u8
+        m.ext_fluids = (fl & 2u8) != 0u8
+        m.has_rs_mod = (fl & 4u8) != 0u8
+        m.rs_low = (fl & 8u8) != 0u8
+        m.has_overdrive = (fl & 16u8) != 0u8
+        m.active = (fl & 32u8) != 0u8
+        m.synced_active = !m.active // force resync on first tick
+        m.hull_tier = if hull <= TIER_SV { hull } else { TIER_LV }
+        m.shape_idx = sidx
+        m.upgrade = upg
+        let ecap: i64 = mach_eu_cap(cat, m)
+        m.eu = if eu > ecap { ecap } else { eu }
+        if arec >= 0i32 && arec.to_u64() < rb.recipes.len() {
+            m.active_recipe = arec
+            m.recipe_eu_total = if rec_tot > 0i64 { rec_tot } else { recipe_total_eu(rb.recipes[arec.to_u64()]) }
+            m.used_eu = if used_eu < m.recipe_eu_total { used_eu } else { 0i64 }
+            m.recipe_max_eu = rec_max
+            m.max_eff_ticks = std.num.clamp(meff, 0i32, 600i32)
+            m.eff_ticks = std.num.clamp(eff, 0i32, m.max_eff_ticks)
+        }
+        m.oc_ticks = oc
+        m.temp = if temp > NUC_MAX_TEMP { NUC_MAX_TEMP } else { temp }
+        m.burn_eu_buf = bbuf; m.burn_item_total = btot
+        m.steam_buf = [sb0, sb1, sb2, sb3]
+        m.aux_ticks = aux
+        m.nuc_rem_desint = if nrem < 0i32 { 0i32 } else { nrem }
+        m.nuc_abs_avg = nabs; m.nuc_flux_avg = nflx; m.nuc_eu_avg = neu; m.nuc_prod_avg = nprd
+        let s: u64 = 0u64
+        while s < ic {
+            let st: MiStack = rd_stack(src, mut r)
+            let lh: u64 = rd_u64(src, mut r)
+            let lk: bool = rd_u8(src, mut r) != 0u8
+            if s < m.items.len() {
+                m.items[s].stack = st; m.items[s].lock_hash = lh; m.items[s].locked = lk
+            }
+            s += 1u64
+        }
+        let fc: u64 = rd_u8(src, mut r).to_u64()
+        if !r.ok || fc > 16u64 { return .None }
+        if cat.machines[di.to_u64()].kind == MK_MB_LARGE_TANK && m.fluids.len() >= 1u64 {
+            m.fluids[0u64].capacity = large_tank_capacity(m.shape_idx)
+        }
+        s = 0u64
+        while s < fc {
+            let fh: u64 = rd_u64(src, mut r)
+            let fa: i64 = rd_i64_nn(src, mut r)
+            let lk: bool = rd_u8(src, mut r) != 0u8
+            if s < m.fluids.len() {
+                let cap: i64 = m.fluids[s].capacity
+                if !m.fluids[s].fixed_lock {
+                    m.fluids[s].fluid_hash = fh
+                    m.fluids[s].locked = lk
+                }
+                m.fluids[s].amount = if fa > cap { cap } else { fa }
+            }
+            s += 1u64
+        }
+        if !r.ok { return .None }
+        w.machines.push(move m)
+        i += 1u64
+    }
+
+    let sc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || sc > SAVE_MAX_NODES { return .None }
+    i = 0u64
+    while i < sc {
+        let pos: BlockCoord = rd_coord(src, mut r)
+        let si: u8 = rd_u8(src, mut r)
+        let rh: u64 = rd_u64(src, mut r)
+        let rm: u32 = rd_u32(src, mut r)
+        let amt: i64 = rd_i64_nn(src, mut r)
+        let lk: bool = rd_u8(src, mut r) != 0u8
+        if !r.ok || si.to_u64() >= cat.storages.len() { return .None }
+        w.storages.push(StorageNode { pos, spec_idx: si, res_hash: rh, meta_id: rm, amount: amt, locked: lk, last_comp: 255u8, cd_ticks: 0u8 })
+        i += 1u64
+    }
+
+    let pc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || pc > SAVE_MAX_NODES { return .None }
+    i = 0u64
+    while i < pc {
+        let pos: BlockCoord = rd_coord(src, mut r)
+        let camo: u32 = rd_u32(src, mut r)
+        let pn: PipeBlockNode = PipeBlockNode.new(pos)
+        pn.camo_state = camo
+        let s: u64 = 0u64
+        while s < 3u64 {
+            let pt: u8 = rd_u8(src, mut r)
+            if pt != PIPE_NONE {
+                if pt.to_u64() >= cat.pipes.len() { return .None }
+                pn.slots[s].pipe_type = pt
+                pn.slots[s].fluid_hash = rd_u64(src, mut r)
+                pn.slots[s].fluid_amt = std.num.min(rd_i64_nn(src, mut r), FLUID_PIPE_NODE_CAP)
+                pn.slots[s].eu = std.num.min(rd_i64_nn(src, mut r), tier_max_transfer(cat.pipes[pt.to_u64()].tier))
+                let f: u64 = 0u64
+                while f < 6u64 {
+                    let mode: u8 = rd_u8(src, mut r)
+                    let wl: bool = rd_u8(src, mut r) != 0u8
+                    let ip: i32 = std.num.clamp(rd_i32(src, mut r), -128i32, 127i32)
+                    let ep: i32 = std.num.clamp(rd_i32(src, mut r), -128i32, 127i32)
+                    let upg: MiStack = rd_stack(src, mut r)
+                    let fmask: u32 = rd_u32(src, mut r)
+                    if mode > PC_IN_OUT || (fmask & 0xFFE0_0000u32) != 0u32 { return .None }
+                    let flt: [u64; 21] = [0u64; 21]
+                    let k: u64 = 0u64
+                    while k < 21u64 {
+                        if (fmask & (1u32 << k.to_u32())) != 0u32 { flt[k] = rd_u64(src, mut r) }
+                        k += 1u64
+                    }
+                    pn.slots[s].conns[f] = PipeConn { mode, whitelist: wl, ins_prio: ip, ext_prio: ep, upgrade: upg, filter: flt }
+                    f += 1u64
+                }
+            }
+            s += 1u64
+        }
+        if !r.ok { return .None }
+        w.pipes.push(move pn)
+        i += 1u64
+    }
+
+    let spc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || spc > SAVE_MAX_NODES { return .None }
+    i = 0u64
+    while i < spc {
+        let pos: BlockCoord = rd_coord(src, mut r)
+        let k: u8 = rd_u8(src, mut r)
+        if !r.ok || k > 1u8 { return .None }
+        w.specials.push(SpecialNode { pos, kind: k })
+        i += 1u64
+    }
+
+    let stc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || stc > SAVE_MAX_NODES { return .None }
+    i = 0u64
+    while i < stc {
+        let pid: u32 = rd_u32(src, mut r)
+        let ip: u64 = rd_u64(src, mut r)
+        let rd_c: u64 = rd_u64(src, mut r)
+        let gg: bool = rd_u8(src, mut r) != 0u8
+        if !r.ok { return .None }
+        w.stats.push(PlayerStats { player_id: pid, items_produced: ip, recipes_done: rd_c, got_guidebook: gg })
+        i += 1u64
+    }
+
+    let mtc: u64 = rd_u32(src, mut r).to_u64()
+    if !r.ok || mtc > SAVE_MAX_METAS { return .None }
+    let metas: Vec<(u32, Vec<u8>)> = Vec.with_capacity<(u32, Vec<u8>)>(mtc)
+    i = 0u64
+    while i < mtc {
+        let mid: u32 = rd_u32(src, mut r)
+        let mlen: u64 = rd_u32(src, mut r).to_u64()
+        if !r.ok || mlen > SAVE_MAX_META_BYTES || r.off + mlen > src.len() { return .None }
+        let buf: Vec<u8> = Vec.with_capacity<u8>(mlen)
+        let k: u64 = 0u64
+        while k < mlen { buf.push(src[r.off + k]); k += 1u64 }
+        r.off += mlen
+        metas.push((mid, move buf))
+        i += 1u64
+    }
+
+    if !r.ok || r.off != src.len() { return .None }
+    w.pipe_rev = 1u64
+    .Some((move w, move metas))
+}
+
+/// Remaps `meta_id` values across `w` after re-interning exported `MCP1` patches on world load.
+pub fn remap_world_metas(mut w: MiWorld, remap: Map<u32, u32>) {
+    if remap.is_empty() { return }
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        let s: u64 = 0u64
+        while s < w.machines[i].items.len() {
+            let om: u32 = w.machines[i].items[s].stack.meta_id
+            if om != 0u32 {
+                if remap.lookup(om) is .Some(nm) { w.machines[i].items[s].stack.meta_id = nm }
+            }
+            s += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < w.storages.len() {
+        let om: u32 = w.storages[i].meta_id
+        if om != 0u32 {
+            if remap.lookup(om) is .Some(nm) { w.storages[i].meta_id = nm }
+        }
+        i += 1u64
+    }
+}

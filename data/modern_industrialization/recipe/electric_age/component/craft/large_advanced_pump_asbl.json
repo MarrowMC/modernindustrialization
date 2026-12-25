@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "rMr",
+    "CrC"
+  ],
+  "key": {
+    "C": "modern_industrialization:processing_unit",
+    "r": "modern_industrialization:titanium_rotor",
+    "M": "modern_industrialization:large_advanced_motor",
+    "p": "modern_industrialization:advanced_pump"
+  },
+  "result": {
+    "id": "modern_industrialization:large_advanced_pump"
+  }
+}

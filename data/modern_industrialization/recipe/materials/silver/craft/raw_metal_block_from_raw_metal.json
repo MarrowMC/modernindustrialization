@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:raw_materials/silver",
+    "y": "modern_industrialization:raw_silver"
+  },
+  "result": {
+    "id": "modern_industrialization:raw_silver_block"
+  }
+}

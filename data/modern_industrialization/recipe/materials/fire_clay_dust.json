@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "TC",
+    "TC"
+  ],
+  "key": {
+    "C": "modern_industrialization:brick_dust",
+    "T": "minecraft:clay_ball"
+  },
+  "result": {
+    "id": "modern_industrialization:fire_clay_dust",
+    "count": 3
+  }
+}

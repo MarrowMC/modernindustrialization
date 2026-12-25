@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "mPm",
+    "pHp",
+    "mCm"
+  ],
+  "key": {
+    "m": "modern_industrialization:large_motor",
+    "H": "modern_industrialization:basic_machine_hull",
+    "p": "modern_industrialization:electrum_cable",
+    "P": "modern_industrialization:large_pump",
+    "C": "modern_industrialization:electronic_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:centrifuge"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/bronze",
+    "y": "modern_industrialization:bronze_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:bronze_block"
+  }
+}

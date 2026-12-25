@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "rmr",
+    "brb"
+  ],
+  "key": {
+    "m": "modern_industrialization:advanced_motor",
+    "r": "modern_industrialization:stainless_steel_rotor",
+    "p": "#modern_industrialization:fluid_pipes",
+    "b": "modern_industrialization:stainless_steel_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:advanced_pump"
+  }
+}

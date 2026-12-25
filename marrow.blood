@@ -1,0 +1,138 @@
+// Unofficial Marrow port of AztechMC/Modern-Industrialization (2.5.14, MIT AND CC0-1.0).
+// Not made by, endorsed by, or affiliated with AztechMC, Azercoco, or Technici4n.
+Mod {
+    id: "modernindustrialization"
+    name: "Modern Industrialization (Unofficial Marrow Port)"
+    version: "0.0.1"
+    description: "Total-automation industrial tech mod from the Steam Age through Electric, Nuclear, and Quantum tiers: 108 machines and 21 multiblocks, 72 fluids, multi-pipe-in-one-block logistics, overclocking, and 2D nuclear reactor simulation. Unofficial Marrow port of AztechMC/Modern-Industrialization (2.5.14)."
+    side: .Both
+    sdk: "^0.3.8"
+    mc: ["26.4.1"]
+    license: "MIT AND CC0-1.0"
+    icon: "assets/modern_industrialization/milogo.png"
+    homepage: "https://github.com/MarrowMC/modernindustrialization"
+    issues: "https://github.com/MarrowMC/modernindustrialization/issues"
+    repo: "https://github.com/MarrowMC/modernindustrialization"
+    authors: ["MarrowMC", "Azercoco (upstream)", "Technici4n (upstream)"]
+    contributors: [
+        Credit { name: "MarrowMC (unofficial port)", role: "Author", homepage: "https://github.com/MarrowMC/modernindustrialization" },
+        Credit { name: "Azercoco (upstream)", role: "Author", homepage: "https://github.com/AztechMC/Modern-Industrialization" },
+        Credit { name: "Technici4n (upstream)", role: "Author", homepage: "https://github.com/AztechMC/Modern-Industrialization" },
+        Credit { name: "GregoriusT (upstream texture credit)", role: "Artist" },
+        Credit { name: "Falkory (upstream texture credit)", role: "Artist" },
+        Credit { name: "Spool (upstream texture credit)", role: "Artist" },
+        Credit { name: "VirtualLilith (upstream texture credit)", role: "Artist" }
+    ]
+    links: [
+        Link { key: "modernindustrialization.upstream", url: "https://github.com/AztechMC/Modern-Industrialization" }
+    ]
+    namespaces: ["modern_industrialization"]
+    has_config_screen: true
+    caps: [.Render, .Machine, .WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net, .Gen, .Save]
+    hooks: [
+        .Init,
+        .Shutdown,
+        .ServerTick,
+        .ClientTick,
+        .Input,
+        .Hud2d,
+        .ItemTooltip,
+        .WorldRenderInstanced,
+        .BlockPlace,
+        .BlockBreak,
+        .BlockInteract,
+        .BlockAttack,
+        .ChunkGen,
+        .WorldLoad,
+        .WorldSave,
+        .PlayerJoin,
+        .PlayerLeave,
+        .NetC2s,
+        .NetS2c,
+        .CombatDamage,
+        .ItemAction,
+        .LivingDeath,
+        .ConfigReload,
+        .CommandExec,
+        .ScreenLifecycle,
+        .PortIo,
+    ]
+    commands: [
+        Command {
+            name: "mi"
+            side: .Server
+            perm_level: 0
+            executable: true
+            children: [
+                Literal { name: "config", perm_level: 0, executable: true },
+                Literal {
+                    name: "machines"
+                    perm_level: 4
+                    children: [
+                        Literal { name: "claim_all", perm_level: 4, executable: true },
+                        Literal { name: "dump_stats", perm_level: 4, executable: true },
+                        Literal {
+                            name: "build_multiblock"
+                            perm_level: 4
+                            children: [
+                                Arg {
+                                    name: "x"
+                                    kind: .Int
+                                    children: [
+                                        Arg {
+                                            name: "y"
+                                            kind: .Int
+                                            children: [
+                                                Arg { name: "z", kind: .Int, executable: true }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                },
+                Literal {
+                    name: "pipes"
+                    perm_level: 4
+                    children: [
+                        Arg {
+                            name: "x"
+                            kind: .Int
+                            children: [
+                                Arg {
+                                    name: "y"
+                                    kind: .Int
+                                    children: [
+                                        Arg {
+                                            name: "z"
+                                            kind: .Int
+                                            children: [
+                                                Literal { name: "clear", perm_level: 4, executable: true },
+                                                Literal {
+                                                    name: "add_ghost"
+                                                    perm_level: 4
+                                                    children: [
+                                                        Arg { name: "pipe_type", kind: .Word, executable: true }
+                                                    ]
+                                                }
+                                            ]
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                },
+                Literal {
+                    name: "recipes"
+                    perm_level: 4
+                    children: [
+                        Literal { name: "check_for_conflicts", perm_level: 4, executable: true }
+                    ]
+                }
+            ]
+        }
+    ]
+    deps: []
+}

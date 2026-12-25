@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "X",
+    "#"
+  ],
+  "key": {
+    "#": "minecraft:stick",
+    "X": [
+      "modern_industrialization:lignite_coal"
+    ]
+  },
+  "result": {
+    "id": "minecraft:torch",
+    "count": 4
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:deepslate_redstone_ore"
+  ],
+  "result": {
+    "id": "minecraft:redstone_ore"
+  }
+}

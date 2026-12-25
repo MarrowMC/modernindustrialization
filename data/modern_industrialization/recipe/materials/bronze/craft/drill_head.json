@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bcp",
+    "GRc",
+    "bGb"
+  ],
+  "key": {
+    "G": "#c:gears/bronze",
+    "R": "#c:rods/bronze",
+    "b": "modern_industrialization:bronze_bolt",
+    "c": "modern_industrialization:bronze_curved_plate",
+    "p": "#c:plates/bronze"
+  },
+  "result": {
+    "id": "modern_industrialization:bronze_drill_head"
+  }
+}

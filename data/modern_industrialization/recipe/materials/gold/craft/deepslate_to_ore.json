@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:deepslate_gold_ore"
+  ],
+  "result": {
+    "id": "minecraft:gold_ore"
+  }
+}

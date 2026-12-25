@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PCP",
+    "QbQ",
+    "PCP"
+  ],
+  "key": {
+    "P": "modern_industrialization:processing_unit",
+    "C": "modern_industrialization:cooling_cell",
+    "Q": "modern_industrialization:qubit",
+    "b": "modern_industrialization:quantum_circuit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:quantum_circuit"
+  }
+}

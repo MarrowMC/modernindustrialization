@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/antimony",
+    "y": "modern_industrialization:antimony_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:antimony_block"
+  }
+}

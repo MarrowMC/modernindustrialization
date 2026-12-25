@@ -1,0 +1,12 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "modern_industrialization:item/tin_cable",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": -4145968
+      }
+    ]
+  }
+}

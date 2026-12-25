@@ -1,0 +1,34 @@
+{
+  "variants": {
+    "active=false,facing=north": {
+      "model": "modern_industrialization:block/ev_storage_unit"
+    },
+    "active=true,facing=north": {
+      "model": "modern_industrialization:block/ev_storage_unit"
+    },
+    "active=false,facing=east": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 90
+    },
+    "active=true,facing=east": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 90
+    },
+    "active=false,facing=south": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 180
+    },
+    "active=true,facing=south": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 180
+    },
+    "active=false,facing=west": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 270
+    },
+    "active=true,facing=west": {
+      "model": "modern_industrialization:block/ev_storage_unit",
+      "y": 270
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "X"
+  ],
+  "key": {
+    "X": "modern_industrialization:superconductor_ev_transformer"
+  },
+  "result": {
+    "id": "modern_industrialization:ev_superconductor_transformer"
+  }
+}

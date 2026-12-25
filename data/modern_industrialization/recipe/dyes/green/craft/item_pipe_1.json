@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pd"
+  ],
+  "key": {
+    "d": "#c:dyes/green",
+    "p": "#modern_industrialization:item_pipes"
+  },
+  "result": {
+    "id": "modern_industrialization:green_item_pipe"
+  }
+}

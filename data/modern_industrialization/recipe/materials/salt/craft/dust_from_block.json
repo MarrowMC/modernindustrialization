@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:salt_block"
+  ],
+  "result": {
+    "id": "modern_industrialization:salt_dust",
+    "count": 9
+  }
+}

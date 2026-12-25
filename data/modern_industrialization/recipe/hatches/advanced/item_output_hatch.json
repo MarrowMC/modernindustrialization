@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U",
+    "V"
+  ],
+  "key": {
+    "U": "modern_industrialization:advanced_machine_hull",
+    "V": "minecraft:hopper"
+  },
+  "result": {
+    "id": "modern_industrialization:advanced_item_output_hatch"
+  }
+}

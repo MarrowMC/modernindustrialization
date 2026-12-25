@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/annealed_copper",
+    "y": "modern_industrialization:annealed_copper_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:annealed_copper_block"
+  }
+}

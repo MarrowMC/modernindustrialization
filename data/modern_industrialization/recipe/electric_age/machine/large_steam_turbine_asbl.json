@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pcp",
+    "RHR",
+    "mtm"
+  ],
+  "key": {
+    "t": "modern_industrialization:hv_steam_turbine",
+    "p": "modern_industrialization:advanced_pump",
+    "c": "modern_industrialization:processing_unit",
+    "m": "modern_industrialization:advanced_motor",
+    "H": "modern_industrialization:highly_advanced_machine_hull",
+    "R": "modern_industrialization:stainless_steel_rotor"
+  },
+  "result": {
+    "id": "modern_industrialization:large_steam_turbine"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:bronze_cutting_machine",
+    "modern_industrialization:steel_upgrade"
+  ],
+  "result": {
+    "id": "modern_industrialization:steel_cutting_machine"
+  }
+}

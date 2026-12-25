@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:nuggets/silver",
+    "y": "modern_industrialization:silver_nugget"
+  },
+  "result": {
+    "id": "modern_industrialization:silver_ingot"
+  }
+}

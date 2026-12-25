@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xx",
+    "xx"
+  ],
+  "key": {
+    "x": "#c:plates/blastproof_alloy"
+  },
+  "result": {
+    "id": "modern_industrialization:blastproof_alloy_large_plate"
+  }
+}

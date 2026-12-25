@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PUP",
+    "PCP",
+    "cPc"
+  ],
+  "key": {
+    "P": "modern_industrialization:superconductor_plate",
+    "U": "modern_industrialization:highly_advanced_upgrade",
+    "C": "modern_industrialization:superconductor_coil",
+    "c": "modern_industrialization:cooling_cell"
+  },
+  "result": {
+    "id": "modern_industrialization:gravichestplate"
+  }
+}

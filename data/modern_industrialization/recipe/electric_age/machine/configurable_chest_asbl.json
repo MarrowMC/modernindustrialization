@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "chc",
+    "mCm",
+    "chc"
+  ],
+  "key": {
+    "C": "modern_industrialization:steel_machine_casing",
+    "m": "modern_industrialization:motor",
+    "c": "modern_industrialization:analog_circuit",
+    "h": "minecraft:hopper"
+  },
+  "result": {
+    "id": "modern_industrialization:configurable_chest",
+    "count": 4
+  }
+}

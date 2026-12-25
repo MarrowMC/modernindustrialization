@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/kanthal",
+    "y": "modern_industrialization:kanthal_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:kanthal_block"
+  }
+}

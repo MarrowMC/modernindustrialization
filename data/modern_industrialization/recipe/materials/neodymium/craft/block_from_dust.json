@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:dusts/neodymium",
+    "y": "modern_industrialization:neodymium_dust"
+  },
+  "result": {
+    "id": "modern_industrialization:neodymium_block"
+  }
+}

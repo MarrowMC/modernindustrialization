@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:steel_ingot"
+  ],
+  "result": {
+    "id": "modern_industrialization:steel_nugget",
+    "count": 9
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/titanium",
+    "R": "modern_industrialization:titanium_ring",
+    "b": "modern_industrialization:titanium_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:titanium_gear"
+  }
+}

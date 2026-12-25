@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "mcm",
+    "CHC",
+    "mcm"
+  ],
+  "key": {
+    "c": "modern_industrialization:tin_cable",
+    "C": "modern_industrialization:analog_circuit",
+    "H": "modern_industrialization:basic_machine_hull",
+    "m": "modern_industrialization:motor"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_wiremill"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smelting",
+  "cookingtime": 200,
+  "experience": 0,
+  "ingredient": "modern_industrialization:stainless_steel_rod_magnetic",
+  "result": {
+    "id": "modern_industrialization:stainless_steel_rod"
+  }
+}

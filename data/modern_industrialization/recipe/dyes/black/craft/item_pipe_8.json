@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "pdp",
+    "ppp"
+  ],
+  "key": {
+    "d": "#c:dyes/black",
+    "p": "#modern_industrialization:item_pipes"
+  },
+  "result": {
+    "id": "modern_industrialization:black_item_pipe",
+    "count": 8
+  }
+}

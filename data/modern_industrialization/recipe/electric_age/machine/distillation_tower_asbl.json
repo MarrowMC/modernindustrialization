@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pdp",
+    "CHC",
+    "pdp"
+  ],
+  "key": {
+    "p": "modern_industrialization:advanced_pump",
+    "H": "modern_industrialization:turbo_machine_hull",
+    "C": "modern_industrialization:digital_circuit",
+    "d": "modern_industrialization:distillery"
+  },
+  "result": {
+    "id": "modern_industrialization:distillation_tower"
+  }
+}

@@ -1,0 +1,577 @@
+namespace modernindustrialization
+
+// Renderpearl/MRHI-only 3D world renderer (zero OpenGL):
+// 1. Multi-pipe-in-one-block (up to 3 pipes/block at 5/16, 8/16, 11/16) with
+//    MI's own `block/pipes/{item_item,fluid_item,electricity}.png` (exact
+//    col-0 shaft and col-3 endcap UVs), directional face shading, inner tinted
+//    fluid core, colored IN/OUT/IN_OUT connector collars, and `set_block_mimic`
+//    camouflage.
+// 2. Dynamic machine output-face overlays (`output`, `output_energy`, `item_auto`, `fluid_auto`).
+// 3. Tank & Large Tank 3D fluid level (runtime-loaded vanilla `water_still` / `lava_still`
+//    tinted by `cat_fluid_color`, gas fills from top, minimum visible sliver).
+// 4. Barrel 3D item icon + crisp quantity text on all 4 horizontal faces.
+// 5. Multiblock in-world error/missing-block & valid-hatch-slot overlay when holding
+//    a wrench or hatch (full textured `BlockState` hologram tracked in `GAP-BG2-03`).
+
+priv const RND_MAX_PNG: u64 = 262_144u64
+priv const RND_MAX_DIST_SQ: f64 = 4096.0f64 // 64 blocks
+
+/// Reusable 24-byte `RibbonVertex` (`pos:f32x3, uv:f32x2, rgba:u8x4`) batch.
+pub struct MiVfxBatch {
+    /// Packed 24-byte vertices.
+    pub verts: std.bytes.Bytes
+    /// Triangle indices.
+    pub idx: Vec<u32>
+    /// Vertex count.
+    pub vc: u32
+}
+
+/// Creates an empty `MiVfxBatch`.
+pub fn MiVfxBatch.new() -> MiVfxBatch {
+    MiVfxBatch { verts: std.bytes.Bytes.new(), idx: Vec.new<u32>(), vc: 0u32 }
+}
+
+/// Clears `b` while preserving capacity.
+pub fn MiVfxBatch.clear(mut b: MiVfxBatch) {
+    b.verts.clear(); b.idx.clear(); b.vc = 0u32
+}
+
+priv fn v_push(mut b: MiVfxBatch, cam: marrow.CameraPose, x: f64, y: f64, z: f64, u: f32, v: f32, r: u8, g: u8, bl: u8, a: u8) {
+    let tmp: [u8; 20] = [0u8; 20]
+    wire.put_f32_le(mut tmp, 0u64, (x - cam.x).to_f32())
+    wire.put_f32_le(mut tmp, 4u64, (y - cam.y).to_f32())
+    wire.put_f32_le(mut tmp, 8u64, (z - cam.z).to_f32())
+    wire.put_f32_le(mut tmp, 12u64, u)
+    wire.put_f32_le(mut tmp, 16u64, v)
+    b.verts.push_bytes(tmp)
+    b.verts.push_byte(r); b.verts.push_byte(g); b.verts.push_byte(bl); b.verts.push_byte(a)
+    b.vc += 1u32
+}
+
+priv fn q_push(
+    mut b: MiVfxBatch, cam: marrow.CameraPose,
+    p0: [f64; 3], p1: [f64; 3], p2: [f64; 3], p3: [f64; 3],
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    r: u8, g: u8, bl: u8, a: u8,
+) {
+    if b.vc > 15_000u32 { return }
+    let base: u32 = b.vc
+    v_push(mut b, cam, p0[0u64], p0[1u64], p0[2u64], u0, v1, r, g, bl, a)
+    v_push(mut b, cam, p1[0u64], p1[1u64], p1[2u64], u1, v1, r, g, bl, a)
+    v_push(mut b, cam, p2[0u64], p2[1u64], p2[2u64], u1, v0, r, g, bl, a)
+    v_push(mut b, cam, p3[0u64], p3[1u64], p3[2u64], u0, v0, r, g, bl, a)
+    b.idx.push(base); b.idx.push(base + 1u32); b.idx.push(base + 2u32)
+    b.idx.push(base); b.idx.push(base + 2u32); b.idx.push(base + 3u32)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn shade_ch(c: u32, mul: u32) -> u8 {
+    let v: u32 = (c * mul) / 255u32
+    if v > 255u32 { 255u8 } else { v.to_u8() }
+}
+
+priv fn push_box(
+    mut b: MiVfxBatch, cam: marrow.CameraPose,
+    x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64,
+    u0: f32, v0: f32, u1: f32, v1: f32,
+    rgb: u32, a: u8,
+) {
+    let r: u32 = (rgb >> 16u32) & 0xFFu32
+    let g: u32 = (rgb >> 8u32) & 0xFFu32
+    let bl: u32 = rgb & 0xFFu32
+    // Up (1.0)
+    q_push(mut b, cam, [x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0], u0, v0, u1, v1, r.to_u8(), g.to_u8(), bl.to_u8(), a)
+    // Down (0.55)
+    q_push(mut b, cam, [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], u0, v0, u1, v1, shade_ch(r, 140u32), shade_ch(g, 140u32), shade_ch(bl, 140u32), a)
+    // North -Z (0.85)
+    q_push(mut b, cam, [x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], u0, v0, u1, v1, shade_ch(r, 216u32), shade_ch(g, 216u32), shade_ch(bl, 216u32), a)
+    // South +Z (0.85)
+    q_push(mut b, cam, [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], u0, v0, u1, v1, shade_ch(r, 216u32), shade_ch(g, 216u32), shade_ch(bl, 216u32), a)
+    // West -X (0.72)
+    q_push(mut b, cam, [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0], u0, v0, u1, v1, shade_ch(r, 184u32), shade_ch(g, 184u32), shade_ch(bl, 184u32), a)
+    // East +X (0.72)
+    q_push(mut b, cam, [x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], u0, v0, u1, v1, shade_ch(r, 184u32), shade_ch(g, 184u32), shade_ch(bl, 184u32), a)
+}
+
+priv fn push_line(mut lines: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, a: [f64; 3], b: [f64; 3], rgba: u32, no_depth: bool) {
+    if lines.len() >= 4096u64 { return }
+    let fl: u16 = marrow.BEAM_PIXEL_WIDTH | (if no_depth { marrow.BEAM_NO_DEPTH } else { 0u16 })
+    let c_le: u32 = marrow.pack_rgba_le(rgba)
+    lines.push(marrow.BeamSegment {
+        rel_start: [(a[0u64] - cam.x).to_f32(), (a[1u64] - cam.y).to_f32(), (a[2u64] - cam.z).to_f32()],
+        width: 2.0f32,
+        rel_end: [(b[0u64] - cam.x).to_f32(), (b[1u64] - cam.y).to_f32(), (b[2u64] - cam.z).to_f32()],
+        glow_or_dash: 0.0f32,
+        rgba_start: c_le,
+        rgba_end: c_le,
+        uv_flags: [fl, 0u16, 0u16, 0u16],
+    })
+}
+
+priv fn push_wire_box(mut lines: Vec<marrow.BeamSegment>, cam: marrow.CameraPose, x0: f64, y0: f64, z0: f64, x1: f64, y1: f64, z1: f64, rgba: u32, no_depth: bool) {
+    push_line(mut lines, cam, [x0, y0, z0], [x1, y0, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y0, z0], [x1, y0, z1], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y0, z1], [x0, y0, z1], rgba, no_depth)
+    push_line(mut lines, cam, [x0, y0, z1], [x0, y0, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x0, y1, z0], [x1, y1, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y1, z0], [x1, y1, z1], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y1, z1], [x0, y1, z1], rgba, no_depth)
+    push_line(mut lines, cam, [x0, y1, z1], [x0, y1, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x0, y0, z0], [x0, y1, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y0, z0], [x1, y1, z0], rgba, no_depth)
+    push_line(mut lines, cam, [x1, y0, z1], [x1, y1, z1], rgba, no_depth)
+    push_line(mut lines, cam, [x0, y0, z1], [x0, y1, z1], rgba, no_depth)
+}
+
+priv fn push_face_overlay(mut b: MiVfxBatch, cam: marrow.CameraPose, pos: BlockCoord, face: u8, eps: f64) {
+    let x0: f64 = pos.x.to_f64(); let y0: f64 = pos.y.to_f64(); let z0: f64 = pos.z.to_f64()
+    let x1: f64 = x0 + 1.0f64; let y1: f64 = y0 + 1.0f64; let z1: f64 = z0 + 1.0f64
+    match face {
+        0u8 => q_push(mut b, cam, [x0, y0 - eps, z0], [x1, y0 - eps, z0], [x1, y0 - eps, z1], [x0, y0 - eps, z1], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 180u8, 180u8, 180u8, 255u8),
+        1u8 => q_push(mut b, cam, [x0, y1 + eps, z1], [x1, y1 + eps, z1], [x1, y1 + eps, z0], [x0, y1 + eps, z0], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 255u8, 255u8, 255u8, 255u8),
+        2u8 => q_push(mut b, cam, [x1, y0, z0 - eps], [x0, y0, z0 - eps], [x0, y1, z0 - eps], [x1, y1, z0 - eps], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 230u8, 230u8, 230u8, 255u8),
+        3u8 => q_push(mut b, cam, [x0, y0, z1 + eps], [x1, y0, z1 + eps], [x1, y1, z1 + eps], [x0, y1, z1 + eps], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 230u8, 230u8, 230u8, 255u8),
+        4u8 => q_push(mut b, cam, [x0 - eps, y0, z0], [x0 - eps, y0, z1], [x0 - eps, y1, z1], [x0 - eps, y1, z0], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 205u8, 205u8, 205u8, 255u8),
+        _ => q_push(mut b, cam, [x1 + eps, y0, z1], [x1 + eps, y0, z0], [x1 + eps, y1, z0], [x1 + eps, y1, z1], 0.0f32, 0.0f32, 1.0f32, 1.0f32, 205u8, 205u8, 205u8, 255u8),
+    }
+}
+
+/// Persistent GPU texture and reusable batch cache.
+pub struct MiRenderCache {
+    /// Whether texture loading was attempted.
+    pub loaded: bool
+    /// 1x1 white texture.
+    pub tex_white: u32
+    /// `block/pipes/item_item.png`.
+    pub tex_pipe_item: u32
+    /// `block/pipes/fluid_item.png`.
+    pub tex_pipe_fluid: u32
+    /// `block/pipes/electricity.png`.
+    pub tex_pipe_elec: u32
+    /// `block/overlays/output.png`.
+    pub tex_ov_out: u32
+    /// `block/overlays/output_energy.png`.
+    pub tex_ov_eu: u32
+    /// `block/overlays/item_auto.png`.
+    pub tex_ov_ia: u32
+    /// `block/overlays/fluid_auto.png`.
+    pub tex_ov_fa: u32
+    /// Vanilla `water_still.png` strip.
+    pub tex_water: u32
+    /// Frame count of `tex_water`.
+    pub water_frames: u32
+    /// Vanilla `lava_still.png` strip.
+    pub tex_lava: u32
+    /// Frame count of `tex_lava`.
+    pub lava_frames: u32
+    /// Reusable batches.
+    pub b_white: MiVfxBatch
+    /// Item pipe batch.
+    pub b_pitem: MiVfxBatch
+    /// Fluid pipe batch.
+    pub b_pfluid: MiVfxBatch
+    /// Cable batch.
+    pub b_pelec: MiVfxBatch
+    /// Output overlay batch.
+    pub b_ov_out: MiVfxBatch
+    /// Energy output overlay batch.
+    pub b_ov_eu: MiVfxBatch
+    /// Item auto-extract overlay batch.
+    pub b_ov_ia: MiVfxBatch
+    /// Fluid auto-extract overlay batch.
+    pub b_ov_fa: MiVfxBatch
+    /// Water/tinted-fluid batch.
+    pub b_water: MiVfxBatch
+    /// Lava batch.
+    pub b_lava: MiVfxBatch
+    /// Barrel 3D items.
+    pub world_items: Vec<marrow.WorldItemInstance>
+    /// Barrel 3D text.
+    pub world_text: marrow.WorldTextBuilder
+    /// Wireframe lines.
+    pub lines: Vec<marrow.BeamSegment>
+    /// Last `w.pipe_rev` synced to `Gpu.set_block_mimic`.
+    pub last_camo_rev: u64
+    /// Currently hovered multiblock error label (for 2D HUD tooltip).
+    pub hover_mb_label: str
+}
+
+/// Creates an empty `MiRenderCache`.
+pub fn MiRenderCache.new() -> MiRenderCache {
+    MiRenderCache {
+        loaded: false,
+        tex_white: 0u32, tex_pipe_item: 0u32, tex_pipe_fluid: 0u32, tex_pipe_elec: 0u32,
+        tex_ov_out: 0u32, tex_ov_eu: 0u32, tex_ov_ia: 0u32, tex_ov_fa: 0u32,
+        tex_water: 0u32, water_frames: 1u32, tex_lava: 0u32, lava_frames: 1u32,
+        b_white: MiVfxBatch.new(), b_pitem: MiVfxBatch.new(), b_pfluid: MiVfxBatch.new(), b_pelec: MiVfxBatch.new(),
+        b_ov_out: MiVfxBatch.new(), b_ov_eu: MiVfxBatch.new(), b_ov_ia: MiVfxBatch.new(), b_ov_fa: MiVfxBatch.new(),
+        b_water: MiVfxBatch.new(), b_lava: MiVfxBatch.new(),
+        world_items: Vec.new<marrow.WorldItemInstance>(),
+        world_text: marrow.WorldTextBuilder.new(),
+        lines: Vec.new<marrow.BeamSegment>(),
+        last_camo_rev: std.u64.MAX,
+        hover_mb_label: "",
+    }
+}
+
+/// Destroys all uploaded GPU textures and clears block mimics.
+pub fn MiRenderCache.destroy(mut rc: MiRenderCache) needs { marrow.Gpu } {
+    let ids: [u32; 10] = [rc.tex_white, rc.tex_pipe_item, rc.tex_pipe_fluid, rc.tex_pipe_elec, rc.tex_ov_out, rc.tex_ov_eu, rc.tex_ov_ia, rc.tex_ov_fa, rc.tex_water, rc.tex_lava]
+    let i: u64 = 0u64
+    while i < 10u64 {
+        if ids[i] != 0u32 { let _ = marrow.Gpu.tex_destroy(ids[i]) }
+        i += 1u64
+    }
+    rc.tex_white = 0u32; rc.tex_pipe_item = 0u32; rc.tex_pipe_fluid = 0u32; rc.tex_pipe_elec = 0u32
+    rc.tex_ov_out = 0u32; rc.tex_ov_eu = 0u32; rc.tex_ov_ia = 0u32; rc.tex_ov_fa = 0u32
+    rc.tex_water = 0u32; rc.tex_lava = 0u32
+    rc.loaded = false
+    rc.last_camo_rev = std.u64.MAX
+    let _ = marrow.Gpu.clear_block_mimics()
+}
+
+priv fn upload_png(raw: [u8]) -> (u32, u32) needs { marrow.Gpu } {
+    let img = try { image.decode_png_rgba8(raw)? } catch { std.Malformed { .. } => return (0u32, 1u32) }
+    if img.width == 0u32 || img.height == 0u32 || img.width > 1024u32 || img.height > 2048u32 { return (0u32, 1u32) }
+    if img.pixels.len() != img.width.to_u64() * img.height.to_u64() * 4u64 { return (0u32, 1u32) }
+    let tid: u32 = marrow.Gpu.texture_upload_rgba8(img.width, img.height, img.pixels.view_of(), marrow.TEX_FLAG_NEAREST)
+    let fr: u32 = if img.height >= img.width && img.height % img.width == 0u32 { img.height / img.width } else { 1u32 }
+    (tid, if fr == 0u32 { 1u32 } else { fr })
+}
+
+priv fn load_tex(vfs_path: str, res_id: str) -> (u32, u32) needs { marrow.Assets, marrow.Data, marrow.Gpu } {
+    if !vfs_path.is_empty() {
+        let ph: u64 = content.id_hash_full(vfs_path)
+        let empty: [u8; 0] = []
+        let tot: i64 = marrow.Assets.read_asset(ph, mut empty)
+        if tot > 0i64 && tot.to_u64() <= RND_MAX_PNG {
+            let buf: Vec<u8> = Vec.filled<u8>(tot.to_u64(), 0u8)
+            if marrow.Assets.read_asset(ph, mut buf.view_of_mut()) == tot {
+                let r = upload_png(buf.view_of())
+                if r.0 != 0u32 { return r }
+            }
+        }
+    }
+    if !res_id.is_empty() {
+        let empty: [u8; 0] = []
+        let tot: i64 = marrow.Data.read_data_resource(marrow.DATA_DOMAIN_CLIENT, res_id, 0u32, mut empty)
+        if tot > 0i64 && tot.to_u64() <= RND_MAX_PNG {
+            let buf: Vec<u8> = Vec.filled<u8>(tot.to_u64(), 0u8)
+            if marrow.Data.read_data_resource(marrow.DATA_DOMAIN_CLIENT, res_id, 0u32, mut buf.view_of_mut()) == tot {
+                return upload_png(buf.view_of())
+            }
+        }
+    }
+    (0u32, 1u32)
+}
+
+priv fn ensure_textures(mut rc: MiRenderCache) needs { marrow.Assets, marrow.Data, marrow.Gpu } {
+    if rc.loaded { return }
+    rc.loaded = true
+    let px: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
+    rc.tex_white = marrow.Gpu.texture_upload_rgba8(1u32, 1u32, px, marrow.TEX_FLAG_NEAREST)
+    rc.tex_pipe_item = load_tex("assets/modern_industrialization/textures/block/pipes/item_item.png", "modern_industrialization:textures/block/pipes/item_item.png").0
+    rc.tex_pipe_fluid = load_tex("assets/modern_industrialization/textures/block/pipes/fluid_item.png", "modern_industrialization:textures/block/pipes/fluid_item.png").0
+    rc.tex_pipe_elec = load_tex("assets/modern_industrialization/textures/block/pipes/electricity.png", "modern_industrialization:textures/block/pipes/electricity.png").0
+    rc.tex_ov_out = load_tex("assets/modern_industrialization/textures/block/overlays/output.png", "modern_industrialization:textures/block/overlays/output.png").0
+    rc.tex_ov_eu = load_tex("assets/modern_industrialization/textures/block/overlays/output_energy.png", "modern_industrialization:textures/block/overlays/output_energy.png").0
+    rc.tex_ov_ia = load_tex("assets/modern_industrialization/textures/block/overlays/item_auto.png", "modern_industrialization:textures/block/overlays/item_auto.png").0
+    rc.tex_ov_fa = load_tex("assets/modern_industrialization/textures/block/overlays/fluid_auto.png", "modern_industrialization:textures/block/overlays/fluid_auto.png").0
+    let (wt, wf) = load_tex("", "minecraft:textures/block/water_still.png")
+    rc.tex_water = wt; rc.water_frames = wf
+    let (lt, lf) = load_tex("", "minecraft:textures/block/lava_still.png")
+    rc.tex_lava = lt; rc.lava_frames = lf
+}
+
+priv fn push_pipe_arm(mut b: MiVfxBatch, cam: marrow.CameraPose, bx: f64, by: f64, bz: f64, c: f64, hw: f64, f: u8, rgb: u32, a: u8, u0: f32, v0: f32, u1: f32, v1: f32) {
+    let lo: f64 = c - hw; let hi: f64 = c + hw
+    match f {
+        0u8 => push_box(mut b, cam, bx + lo, by, bz + lo, bx + hi, by + lo, bz + hi, u0, v0, u1, v1, rgb, a),
+        1u8 => push_box(mut b, cam, bx + lo, by + hi, bz + lo, bx + hi, by + 1.0f64, bz + hi, u0, v0, u1, v1, rgb, a),
+        2u8 => push_box(mut b, cam, bx + lo, by + lo, bz, bx + hi, by + hi, bz + lo, u0, v0, u1, v1, rgb, a),
+        3u8 => push_box(mut b, cam, bx + lo, by + lo, bz + hi, bx + hi, by + hi, bz + 1.0f64, u0, v0, u1, v1, rgb, a),
+        4u8 => push_box(mut b, cam, bx, by + lo, bz + lo, bx + lo, by + hi, bz + hi, u0, v0, u1, v1, rgb, a),
+        _ => push_box(mut b, cam, bx + hi, by + lo, bz + lo, bx + 1.0f64, by + hi, bz + hi, u0, v0, u1, v1, rgb, a),
+    }
+}
+
+priv fn push_pipe_collar(mut b: MiVfxBatch, cam: marrow.CameraPose, bx: f64, by: f64, bz: f64, c: f64, f: u8, mode: u8) {
+    let hw: f64 = 0.095f64
+    let th: f64 = 0.08f64
+    let lo: f64 = c - hw; let hi: f64 = c + hw
+    let rgb: u32 = if mode == PC_IN { 0x3B82F6u32 } else if mode == PC_OUT { 0xF59E0Bu32 } else { 0xA855F7u32 }
+    match f {
+        0u8 => push_box(mut b, cam, bx + lo, by, bz + lo, bx + hi, by + th, bz + hi, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+        1u8 => push_box(mut b, cam, bx + lo, by + 1.0f64 - th, bz + lo, bx + hi, by + 1.0f64, bz + hi, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+        2u8 => push_box(mut b, cam, bx + lo, by + lo, bz, bx + hi, by + hi, bz + th, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+        3u8 => push_box(mut b, cam, bx + lo, by + lo, bz + 1.0f64 - th, bx + hi, by + hi, bz + 1.0f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+        4u8 => push_box(mut b, cam, bx, by + lo, bz + lo, bx + th, by + hi, bz + hi, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+        _ => push_box(mut b, cam, bx + 1.0f64 - th, by + lo, bz + lo, bx + 1.0f64, by + hi, bz + hi, 0.0f32, 0.0f32, 1.0f32, 1.0f32, rgb, 255u8),
+    }
+}
+
+priv fn flush_batch(tex: u32, fallback: u32, b: MiVfxBatch) needs { marrow.Gpu } {
+    if b.vc == 0u32 { return }
+    let t: u32 = if tex != 0u32 { tex } else { fallback }
+    if t == 0u32 { return }
+    let _ = marrow.Gpu.vfx_draw(marrow.GPU_MAT_VFX_ALPHA, t, b.verts.view_of(), b.idx.view_of())
+}
+
+/// Renders all MI 3D world geometry for the current frame.
+pub fn render_world(
+    mut rc: MiRenderCache,
+    cat: MiCatalog,
+    cfg: MiConfig,
+    w: MiWorld,
+    dim: i32,
+    held_hash: u64,
+    client_tick: u64,
+) needs { marrow.Gpu, marrow.WorldRead, marrow.Assets, marrow.Data } {
+    ensure_textures(mut rc)
+    let cam: marrow.CameraPose = marrow.Gpu.camera_pose()
+
+    // Sync pipe camouflage mimics when topology changes.
+    if rc.last_camo_rev != w.pipe_rev {
+        let _ = marrow.Gpu.clear_block_mimics()
+        let ci: u64 = 0u64
+        while ci < w.pipes.len() {
+            if w.pipes[ci].camo_state != 0u32 {
+                let p: BlockCoord = w.pipes[ci].pos
+                let _ = marrow.Gpu.set_block_mimic(p.dim, p.x, p.y, p.z, w.pipes[ci].camo_state)
+            }
+            ci += 1u64
+        }
+        rc.last_camo_rev = w.pipe_rev
+    }
+
+    rc.b_white.clear(); rc.b_pitem.clear(); rc.b_pfluid.clear(); rc.b_pelec.clear()
+    rc.b_ov_out.clear(); rc.b_ov_eu.clear(); rc.b_ov_ia.clear(); rc.b_ov_fa.clear()
+    rc.b_water.clear(); rc.b_lava.clear()
+    rc.world_items.clear()
+    rc.world_text.clear()
+    rc.lines.clear()
+    rc.hover_mb_label = ""
+
+    let wf: u32 = if rc.water_frames == 0u32 { 1u32 } else { rc.water_frames }
+    let wi: u32 = ((client_tick / 2u64) % wf.to_u64()).to_u32()
+    let wv0: f32 = wi.to_f32() / wf.to_f32()
+    let wv1: f32 = (wi + 1u32).to_f32() / wf.to_f32()
+
+    let holding_wrench: bool = held_hash == cat.h_wrench
+    let held_hatch_flag: u16 = match cat_find_machine(cat, held_hash) {
+        .Some(mi) => mk_hatch_flag(cat.machines[mi.to_u64()].kind),
+        .None => 0u16,
+    }
+    let show_mb: bool = cfg.max_mb_overlay_range > 0i32 && (holding_wrench || (cfg.hatch_placement_overlay && held_hatch_flag != 0u16))
+    let mb_range_sq: f64 = cfg.max_mb_overlay_range.to_f64() * cfg.max_mb_overlay_range.to_f64()
+
+    // 1. Multi-pipe-in-one-block.
+    let pi: u64 = 0u64
+    while pi < w.pipes.len() {
+        let p: view PipeBlockNode = w.pipes[pi]
+        if p.pos.dim == dim && (p.camo_state == 0u32 || holding_wrench) {
+            let bx: f64 = p.pos.x.to_f64(); let by: f64 = p.pos.y.to_f64(); let bz: f64 = p.pos.z.to_f64()
+            let dx: f64 = bx - cam.x; let dy: f64 = by - cam.y; let dz: f64 = bz - cam.z
+            if dx * dx + dy * dy + dz * dz <= RND_MAX_DIST_SQ {
+                let s: u64 = 0u64
+                while s < 3u64 {
+                    let sl: PipeSlot = p.slots[s]
+                    if sl.pipe_type != PIPE_NONE && sl.pipe_type.to_u64() < cat.pipes.len() {
+                        let ps: view PipeSpec = cat.pipes[sl.pipe_type.to_u64()]
+                        let c: f64 = pipe_slot_center(s)
+                        let hw: f64 = 0.0625f64 // 2/16 total width
+                        // Inner fluid core for fluid pipes carrying fluid.
+                        if ps.kind == PK_FLUID && sl.fluid_amt > 0i64 && sl.fluid_hash != 0u64 {
+                            let (frgb, fop, _g) = cat_fluid_color(cat, sl.fluid_hash)
+                            let ihw: f64 = 0.044f64
+                            push_box(mut rc.b_white, cam, bx + c - ihw, by + c - ihw, bz + c - ihw, bx + c + ihw, by + c + ihw, bz + c + ihw, 0.0f32, 0.0f32, 1.0f32, 1.0f32, frgb, fop)
+                            let f: u8 = 0u8
+                            while f < 6u8 {
+                                if sl.conns[f.to_u64()].mode != PC_NONE {
+                                    push_pipe_arm(mut rc.b_white, cam, bx, by, bz, c, ihw, f, frgb, fop, 0.0f32, 0.0f32, 1.0f32, 1.0f32)
+                                }
+                                f += 1u8
+                            }
+                        }
+                        // Center cube + 6-way arms (col-3 endcap 0.375..0.5, 0..0.125; col-0 shaft 0..0.125, 0..0.5).
+                        if ps.kind == PK_ITEM {
+                            push_box(mut rc.b_pitem, cam, bx + c - hw, by + c - hw, bz + c - hw, bx + c + hw, by + c + hw, bz + c + hw, 0.375f32, 0.0f32, 0.5f32, 0.125f32, ps.rgb, 255u8)
+                        } else if ps.kind == PK_FLUID {
+                            push_box(mut rc.b_pfluid, cam, bx + c - hw, by + c - hw, bz + c - hw, bx + c + hw, by + c + hw, bz + c + hw, 0.375f32, 0.0f32, 0.5f32, 0.125f32, ps.rgb, 235u8)
+                        } else {
+                            push_box(mut rc.b_pelec, cam, bx + c - hw, by + c - hw, bz + c - hw, bx + c + hw, by + c + hw, bz + c + hw, 0.0f32, 0.0f32, 0.25f32, 0.25f32, ps.rgb, 255u8)
+                        }
+                        let f: u8 = 0u8
+                        while f < 6u8 {
+                            let mode: u8 = sl.conns[f.to_u64()].mode
+                            if mode != PC_NONE {
+                                if ps.kind == PK_ITEM {
+                                    push_pipe_arm(mut rc.b_pitem, cam, bx, by, bz, c, hw, f, ps.rgb, 255u8, 0.0f32, 0.0f32, 0.125f32, 0.5f32)
+                                } else if ps.kind == PK_FLUID {
+                                    push_pipe_arm(mut rc.b_pfluid, cam, bx, by, bz, c, hw, f, ps.rgb, 235u8, 0.0f32, 0.0f32, 0.125f32, 0.5f32)
+                                } else {
+                                    push_pipe_arm(mut rc.b_pelec, cam, bx, by, bz, c, hw, f, ps.rgb, 255u8, 0.0f32, 0.0f32, 0.25f32, 0.5f32)
+                                }
+                                if mode >= PC_IN {
+                                    push_pipe_collar(mut rc.b_white, cam, bx, by, bz, c, f, mode)
+                                }
+                            }
+                            f += 1u8
+                        }
+                    }
+                    s += 1u64
+                }
+            }
+        }
+        pi += 1u64
+    }
+
+    // 2. Machine output-face overlays, Large Tank 3D fluid, and multiblock error/hatch highlight.
+    let mi: u64 = 0u64
+    while mi < w.machines.len() {
+        let m: view MachineNode = w.machines[mi]
+        if m.pos.dim == dim {
+            let bx: f64 = m.pos.x.to_f64(); let by: f64 = m.pos.y.to_f64(); let bz: f64 = m.pos.z.to_f64()
+            let d2: f64 = (bx - cam.x) * (bx - cam.x) + (by - cam.y) * (by - cam.y) + (bz - cam.z) * (bz - cam.z)
+            if d2 <= RND_MAX_DIST_SQ {
+                let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+                if (d.flags & MF_HAS_OUTPUT) != 0u32 && m.output_dir < 6u8 {
+                    if (d.flags & MF_ENERGY_OUT_OV) != 0u32 {
+                        push_face_overlay(mut rc.b_ov_eu, cam, m.pos, m.output_dir, 0.004f64)
+                    } else {
+                        push_face_overlay(mut rc.b_ov_out, cam, m.pos, m.output_dir, 0.004f64)
+                    }
+                    if m.ext_items { push_face_overlay(mut rc.b_ov_ia, cam, m.pos, m.output_dir, 0.007f64) }
+                    if m.ext_fluids { push_face_overlay(mut rc.b_ov_fa, cam, m.pos, m.output_dir, 0.009f64) }
+                }
+                if d.kind == MK_MB_LARGE_TANK && m.shape_valid && m.fluids.len() >= 1u64 && m.fluids[0u64].amount > 0i64 {
+                    let fl: CfgFluidSlot = m.fluids[0u64]
+                    let (sx, sy, sz) = large_tank_dims(m.shape_idx)
+                    let hx: i32 = sx / 2i32 - 1i32
+                    let c0: BlockCoord = mb_to_world(m.pos, m.facing, -hx, 0i32, 1i32)
+                    let c1: BlockCoord = mb_to_world(m.pos, m.facing, hx, sy - 3i32, sz - 2i32)
+                    let x0: f64 = std.num.min(c0.x, c1.x).to_f64() + 0.02f64
+                    let x1: f64 = std.num.max(c0.x, c1.x).to_f64() + 0.98f64
+                    let z0: f64 = std.num.min(c0.z, c1.z).to_f64() + 0.02f64
+                    let z1: f64 = std.num.max(c0.z, c1.z).to_f64() + 0.98f64
+                    let y_lo: f64 = std.num.min(c0.y, c1.y).to_f64() + 0.02f64
+                    let y_hi: f64 = std.num.max(c0.y, c1.y).to_f64() + 0.98f64
+                    let frac: f64 = std.num.clamp(fl.amount.to_f64() / fl.capacity.to_f64(), 0.03f64, 1.0f64)
+                    let (rgb, op, is_gas) = cat_fluid_color(cat, fl.fluid_hash)
+                    let fy0: f64 = if is_gas { y_hi - (y_hi - y_lo) * frac } else { y_lo }
+                    let fy1: f64 = if is_gas { y_hi } else { y_lo + (y_hi - y_lo) * frac }
+                    push_box(mut rc.b_water, cam, x0, fy0, z0, x1, fy1, z1, 0.0f32, wv0, 1.0f32, wv1, rgb, op)
+                }
+                if show_mb && mk_is_multiblock(d.kind) && d2 <= mb_range_sq {
+                    if !m.shape_valid {
+                        let ei: u64 = 0u64
+                        while ei < m.mb_errors.len() {
+                            let er: MbError = m.mb_errors[ei]
+                            let ex: f64 = er.pos.x.to_f64(); let ey: f64 = er.pos.y.to_f64(); let ez: f64 = er.pos.z.to_f64()
+                            if er.missing {
+                                push_box(mut rc.b_white, cam, ex + 0.12f64, ey + 0.12f64, ez + 0.12f64, ex + 0.88f64, ey + 0.88f64, ez + 0.88f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0x38BDF8u32, 70u8)
+                                push_wire_box(mut rc.lines, cam, ex + 0.02f64, ey + 0.02f64, ez + 0.02f64, ex + 0.98f64, ey + 0.98f64, ez + 0.98f64, 0x38BD_F8FFu32, true)
+                            } else {
+                                push_box(mut rc.b_white, cam, ex - 0.01f64, ey - 0.01f64, ez - 0.01f64, ex + 1.01f64, ey + 1.01f64, ez + 1.01f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xEF4444u32, 95u8)
+                                push_wire_box(mut rc.lines, cam, ex - 0.02f64, ey - 0.02f64, ez - 0.02f64, ex + 1.02f64, ey + 1.02f64, ez + 1.02f64, 0xEF44_44FFu32, true)
+                            }
+                            if rc.hover_mb_label.is_empty() && cfg.mb_tooltip_overlay {
+                                let lbl: str = mb_member_label(er.member_id)
+                                rc.hover_mb_label = if er.missing { "Missing: ${lbl}" } else { "Expected: ${lbl}" }
+                            }
+                            ei += 1u64
+                        }
+                    } else if held_hatch_flag != 0u16 {
+                        let cells: Vec<MbCell> = mb_build_shape(d.path, d.kind, m.shape_idx, cfg.max_dist_tower_height)
+                        let ci: u64 = 0u64
+                        while ci < cells.len() {
+                            if (cells[ci].hatches & held_hatch_flag) != 0u16 {
+                                let wp: BlockCoord = mb_to_world(m.pos, m.facing, cells[ci].tx.to_i32(), cells[ci].ty.to_i32(), cells[ci].tz.to_i32())
+                                let wx: f64 = wp.x.to_f64(); let wy: f64 = wp.y.to_f64(); let wz: f64 = wp.z.to_f64()
+                                push_wire_box(mut rc.lines, cam, wx - 0.01f64, wy - 0.01f64, wz - 0.01f64, wx + 1.01f64, wy + 1.01f64, wz + 1.01f64, 0x4ADE_80FFu32, true)
+                            }
+                            ci += 1u64
+                        }
+                    }
+                }
+            }
+        }
+        mi += 1u64
+    }
+
+    // 3. Tanks (3D fluid level) and Barrels (3D item icon + count on 4 horizontal faces).
+    let si: u64 = 0u64
+    while si < w.storages.len() {
+        let st: StorageNode = w.storages[si]
+        if st.pos.dim == dim && st.res_hash != 0u64 {
+            let bx: f64 = st.pos.x.to_f64(); let by: f64 = st.pos.y.to_f64(); let bz: f64 = st.pos.z.to_f64()
+            let d2: f64 = (bx - cam.x) * (bx - cam.x) + (by - cam.y) * (by - cam.y) + (bz - cam.z) * (bz - cam.z)
+            if d2 <= RND_MAX_DIST_SQ {
+                let sp: StorageSpec = cat.storages[st.spec_idx.to_u64()]
+                if sp.is_tank && (st.amount > 0i64 || sp.creative) {
+                    let frac: f64 = if sp.creative { 1.0f64 } else { std.num.clamp(st.amount.to_f64() / sp.cap.to_f64(), 0.05f64, 1.0f64) }
+                    let (rgb, op, is_gas) = cat_fluid_color(cat, st.res_hash)
+                    let pad: f64 = 0.08f64
+                    let span: f64 = 1.0f64 - 2.0f64 * pad
+                    let fy0: f64 = if is_gas { by + 1.0f64 - pad - span * frac } else { by + pad }
+                    let fy1: f64 = if is_gas { by + 1.0f64 - pad } else { by + pad + span * frac }
+                    if st.res_hash == cat.h_lava && rc.tex_lava != 0u32 {
+                        let lf: u32 = if rc.lava_frames == 0u32 { 1u32 } else { rc.lava_frames }
+                        let li: u32 = ((client_tick / 3u64) % lf.to_u64()).to_u32()
+                        push_box(mut rc.b_lava, cam, bx + pad, fy0, bz + pad, bx + 1.0f64 - pad, fy1, bz + 1.0f64 - pad, 0.0f32, li.to_f32() / lf.to_f32(), 1.0f32, (li + 1u32).to_f32() / lf.to_f32(), 0xFFFFFFu32, 255u8)
+                    } else {
+                        push_box(mut rc.b_water, cam, bx + pad, fy0, bz + pad, bx + 1.0f64 - pad, fy1, bz + 1.0f64 - pad, 0.0f32, wv0, 1.0f32, wv1, rgb, op)
+                    }
+                } else if !sp.is_tank && cfg.barrel_content_rendering && d2 <= 576.0f64 {
+                    let txt: str = if sp.creative { "INF" } else { fmt_compact(st.amount) }
+                    let s2: f32 = 0.70710678f32
+                    let faces: [(u8, [f64; 3], [f64; 3], [f32; 4]); 4] = [
+                        (DIR_SOUTH, [bx + 0.5f64, by + 0.56f64, bz + 1.008f64], [bx + 0.5f64, by + 0.22f64, bz + 1.012f64], [0.0f32, 0.0f32, 0.0f32, 1.0f32]),
+                        (DIR_NORTH, [bx + 0.5f64, by + 0.56f64, bz - 0.008f64], [bx + 0.5f64, by + 0.22f64, bz - 0.012f64], [0.0f32, 1.0f32, 0.0f32, 0.0f32]),
+                        (DIR_EAST,  [bx + 1.008f64, by + 0.56f64, bz + 0.5f64], [bx + 1.012f64, by + 0.22f64, bz + 0.5f64], [0.0f32, s2, 0.0f32, s2]),
+                        (DIR_WEST,  [bx - 0.008f64, by + 0.56f64, bz + 0.5f64], [bx - 0.012f64, by + 0.22f64, bz + 0.5f64], [0.0f32, -s2, 0.0f32, s2]),
+                    ]
+                    let fi: u64 = 0u64
+                    while fi < 4u64 {
+                        let (fd, ip, tp, q) = faces[fi]
+                        let np: BlockCoord = coord_step(st.pos, fd)
+                        let (bl, sl) = marrow.WorldRead.light_at(np.dim, np.x, np.y, np.z)
+                        if rc.world_items.len() < 2048u64 {
+                            rc.world_items.push(marrow.WorldItemInstance {
+                                item_hash: st.res_hash,
+                                meta_id: st.meta_id,
+                                display_ctx: marrow.ITEM_DISPLAY_GUI,
+                                space: marrow.WORLD_ITEM_SPACE_WORLD,
+                                block_light: bl,
+                                sky_light: sl,
+                                pos: ip,
+                                quat: q,
+                                scale: [0.46f32, 0.46f32, 0.004f32],
+                                flags: marrow.WORLD_ITEM_FLAG_FLAT_LIGHT | marrow.WORLD_ITEM_FLAG_DEPTH_BIAS,
+                                pad: 0u16,
+                            })
+                        }
+                        let tfl: u16 = marrow.WORLD_TEXT_ALIGN_CENTER | marrow.WORLD_TEXT_FLAG_VCENTER | marrow.WORLD_TEXT_FLAG_POLYGON_OFFSET | marrow.WORLD_TEXT_FLAG_SHADOW
+                        let _ = rc.world_text.push(txt, tp, q, 0.018f32, 0xFFFF_FFFFu32, tfl, bl, sl)
+                        fi += 1u64
+                    }
+                }
+            }
+        }
+        si += 1u64
+    }
+
+    flush_batch(rc.tex_pipe_item, rc.tex_white, rc.b_pitem)
+    flush_batch(rc.tex_pipe_elec, rc.tex_white, rc.b_pelec)
+    flush_batch(rc.tex_white, 0u32, rc.b_white)
+    flush_batch(rc.tex_pipe_fluid, rc.tex_white, rc.b_pfluid)
+    flush_batch(rc.tex_ov_out, 0u32, rc.b_ov_out)
+    flush_batch(rc.tex_ov_eu, 0u32, rc.b_ov_eu)
+    flush_batch(rc.tex_ov_ia, 0u32, rc.b_ov_ia)
+    flush_batch(rc.tex_ov_fa, 0u32, rc.b_ov_fa)
+    flush_batch(rc.tex_water, rc.tex_white, rc.b_water)
+    flush_batch(rc.tex_lava, rc.tex_white, rc.b_lava)
+    if !rc.world_items.is_empty() { let _ = marrow.Gpu.world_item_draw(rc.world_items.view_of()) }
+    if !rc.world_text.cmds.is_empty() { let _ = marrow.Gpu.world_text_draw(rc.world_text.cmds.view_of(), rc.world_text.pool.view_of()) }
+    if !rc.lines.is_empty() { marrow.Gpu.line_draw(rc.lines.view_of(), false) }
+}

@@ -1,0 +1,28 @@
+{
+  "parent": "modern_industrialization:analog_circuit",
+  "criteria": {
+    "buildMultiblock": {
+      "conditions": {
+        "tag": "modern_industrialization:large_steam_boiler"
+      },
+      "trigger": "modern_industrialization:built_multiblock"
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.modern_industrialization.large_steam_boiler.description"
+    },
+    "icon": {
+      "id": "modern_industrialization:large_steam_boiler"
+    },
+    "title": {
+      "translate": "advancements.modern_industrialization.large_steam_boiler"
+    }
+  },
+  "requirements": [
+    [
+      "buildMultiblock"
+    ]
+  ],
+  "sends_telemetry_event": true
+}

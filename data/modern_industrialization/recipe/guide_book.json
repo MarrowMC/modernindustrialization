@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ccc",
+    "cbc",
+    "ccc"
+  ],
+  "key": {
+    "c": "#c:nuggets/copper",
+    "b": "minecraft:book"
+  },
+  "result": {
+    "id": "modern_industrialization:guidebook"
+  }
+}

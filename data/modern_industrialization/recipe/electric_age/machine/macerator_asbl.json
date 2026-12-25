@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pdp",
+    "mHm",
+    "CcC"
+  ],
+  "key": {
+    "d": "modern_industrialization:invar_rotary_blade",
+    "m": "modern_industrialization:motor",
+    "p": "modern_industrialization:piston",
+    "H": "modern_industrialization:basic_machine_hull",
+    "c": "modern_industrialization:tin_cable",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_macerator"
+  }
+}

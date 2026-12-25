@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:kanthal_ingot"
+  ],
+  "result": {
+    "id": "modern_industrialization:kanthal_nugget",
+    "count": 9
+  }
+}

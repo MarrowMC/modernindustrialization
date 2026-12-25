@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "P",
+    "P",
+    "I"
+  ],
+  "key": {
+    "I": "#c:rods/stainless_steel",
+    "P": "modern_industrialization:stainless_steel_curved_plate"
+  },
+  "result": {
+    "id": "modern_industrialization:stainless_steel_blade",
+    "count": 4
+  }
+}

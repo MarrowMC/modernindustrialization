@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "aCa",
+    "crc",
+    "aCa"
+  ],
+  "key": {
+    "a": "#c:plates/battery_alloy",
+    "c": "modern_industrialization:battery_alloy_curved_plate",
+    "C": "modern_industrialization:tin_cable",
+    "r": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:portable_storage_unit"
+  }
+}

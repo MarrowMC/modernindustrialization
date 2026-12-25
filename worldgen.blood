@@ -1,0 +1,137 @@
+namespace modernindustrialization
+
+// Deterministic `HOOK_CHUNK_GEN` Overworld ore generator matching all 20
+// upstream `data/modern_industrialization/worldgen/` placed features
+// (10 ores x stone + deepslate, uniform height `-64..=max_y`).
+// Always tags mod blocks with `marrow.mod_block_state(def_idx)`.
+
+/// Cached runtime `BlockState` IDs for MI ore generation.
+@derive(Copy, Eq)
+pub struct WgCache {
+    /// Whether IDs have been resolved.
+    pub ready: bool
+    /// `minecraft:stone` state ID.
+    pub stone: u32
+    /// `minecraft:granite` state ID.
+    pub granite: u32
+    /// `minecraft:diorite` state ID.
+    pub diorite: u32
+    /// `minecraft:andesite` state ID.
+    pub andesite: u32
+    /// `minecraft:deepslate` state ID.
+    pub deepslate: u32
+    /// `minecraft:tuff` state ID.
+    pub tuff: u32
+    /// Tagged stone-ore `mod_block_state` IDs (10 ores).
+    pub stone_ores: [u32; 10]
+    /// Tagged deepslate-ore `mod_block_state` IDs (10 ores).
+    pub ds_ores: [u32; 10]
+}
+
+/// Returns an uninitialized `WgCache`.
+@budget(max_heap_allocs: 0)
+pub fn WgCache.empty() -> WgCache {
+    WgCache {
+        ready: false,
+        stone: 0u32, granite: 0u32, diorite: 0u32, andesite: 0u32,
+        deepslate: 0u32, tuff: 0u32,
+        stone_ores: [0u32; 10],
+        ds_ores: [0u32; 10],
+    }
+}
+
+priv fn wg_mod_sid(h: u64) -> u32 needs { marrow.Data } {
+    match marrow.Data.find_def_id(content.TBL_BLOCK.to_u8(), h) {
+        .Some(idx) => marrow.mod_block_state(idx),
+        .None => 0u32,
+    }
+}
+
+/// Populates `WgCache` once per world load.
+pub fn wg_ensure(mut c: WgCache, cat: MiCatalog) needs { marrow.WorldRead, marrow.Data } {
+    if c.ready { return }
+    c.stone = marrow.WorldRead.block_state_id("minecraft:stone") ?? 0u32
+    c.granite = marrow.WorldRead.block_state_id("minecraft:granite") ?? 0u32
+    c.diorite = marrow.WorldRead.block_state_id("minecraft:diorite") ?? 0u32
+    c.andesite = marrow.WorldRead.block_state_id("minecraft:andesite") ?? 0u32
+    c.deepslate = marrow.WorldRead.block_state_id("minecraft:deepslate[axis=y]") ?? 0u32
+    if c.deepslate == 0u32 { c.deepslate = marrow.WorldRead.block_state_id("minecraft:deepslate") ?? 0u32 }
+    c.tuff = marrow.WorldRead.block_state_id("minecraft:tuff") ?? 0u32
+    let i: u64 = 0u64
+    while i < 10u64 && i < cat.ores.len() {
+        c.stone_ores[i] = wg_mod_sid(cat.ores[i].stone_hash)
+        c.ds_ores[i] = wg_mod_sid(cat.ores[i].ds_hash)
+        i += 1u64
+    }
+    c.ready = true
+}
+
+/// Deterministic chunk seed mixer.
+@overflow(wrap)
+@budget(max_heap_allocs: 0)
+pub fn wg_seed(world_seed: u64, dim: i32, cx: i32, cz: i32, salt: u64) -> u64 {
+    let hx: u64 = (cx.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let hz: u64 = (cz.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    let hd: u64 = (dim.to_i64() & 0xFFFF_FFFFi64).to_u64()
+    world_seed ^ (hx * 0x9E37_79B9_7F4A_7C15u64) ^ (hz * 0xBF58_476D_1CE4_E5B9u64) ^ (hd * 0x94D0_49BB_1331_11EBu64) ^ salt
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_stone(c: WgCache, sid: u32) -> bool {
+    sid != 0u32 && (sid == c.stone || sid == c.granite || sid == c.diorite || sid == c.andesite)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn is_deepslate(c: WgCache, sid: u32) -> bool {
+    sid != 0u32 && (sid == c.deepslate || sid == c.tuff)
+}
+
+/// Generates all 10 MI ore pairs inside Overworld chunk `(cx, cz)` and returns blocks placed.
+pub fn wg_generate_chunk(mut c: WgCache, cat: MiCatalog, world_seed: u64, dim: i32, cx: i32, cz: i32) -> u32 needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    if dim != 0i32 { return 0u32 }
+    wg_ensure(mut c, cat)
+    let bx: i32 = cx * 16i32
+    let bz: i32 = cz * 16i32
+    let placed: u32 = 0u32
+    let oi: u64 = 0u64
+    while oi < 10u64 && oi < cat.ores.len() {
+        let s_ore: u32 = c.stone_ores[oi]
+        let d_ore: u32 = c.ds_ores[oi]
+        if s_ore != 0u32 || d_ore != 0u32 {
+            let spec: view OreGenSpec = cat.ores[oi]
+            let span: u64 = (spec.max_y - (-64i32) + 1i32).to_u64()
+            let rng: prim.SplitMix64 = prim.SplitMix64.new(wg_seed(world_seed, dim, cx, cz, 0x4D49_0000u64 + oi))
+            let vi: u32 = 0u32
+            while vi < spec.count {
+                let px: i32 = bx + (rng.next_u64() % 16u64).to_i32()
+                let pz: i32 = bz + (rng.next_u64() % 16u64).to_i32()
+                let py: i32 = -64i32 + (rng.next_u64() % span).to_i32()
+                let st: u32 = 0u32
+                while st < spec.size {
+                    if px >= bx && px < bx + 16i32 && pz >= bz && pz < bz + 16i32 && py >= -64i32 && py <= spec.max_y {
+                        let cur: u32 = marrow.WorldRead.get_block(dim, px, py, pz)
+                        if s_ore != 0u32 && is_stone(c, cur) {
+                            marrow.WorldWrite.set_block(dim, px, py, pz, s_ore)
+                            placed += 1u32
+                        } else if d_ore != 0u32 && is_deepslate(c, cur) {
+                            marrow.WorldWrite.set_block(dim, px, py, pz, d_ore)
+                            placed += 1u32
+                        }
+                    }
+                    match rng.next_u64() % 6u64 {
+                        0u64 => { px += 1i32 },
+                        1u64 => { px -= 1i32 },
+                        2u64 => { py += 1i32 },
+                        3u64 => { py -= 1i32 },
+                        4u64 => { pz += 1i32 },
+                        _ => { pz -= 1i32 },
+                    }
+                    st += 1u32
+                }
+                vi += 1u32
+            }
+        }
+        oi += 1u64
+    }
+    placed
+}

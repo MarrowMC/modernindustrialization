@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "rrr",
+    "www",
+    "rrr"
+  ],
+  "key": {
+    "r": "modern_industrialization:rubber_sheet",
+    "w": "modern_industrialization:silver_wire"
+  },
+  "result": {
+    "id": "modern_industrialization:silver_cable",
+    "count": 3
+  }
+}

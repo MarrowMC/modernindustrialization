@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "###",
+    "#F#",
+    "BBB"
+  ],
+  "key": {
+    "#": "#c:plates/bronze",
+    "F": "minecraft:furnace",
+    "B": "modern_industrialization:fire_clay_bricks"
+  },
+  "result": {
+    "id": "modern_industrialization:bronze_furnace"
+  }
+}

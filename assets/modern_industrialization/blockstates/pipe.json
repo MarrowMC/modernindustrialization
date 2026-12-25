@@ -1,0 +1,10 @@
+{
+  "variants": {
+    "waterlogged=false": {
+      "model": "modern_industrialization:block/pipe"
+    },
+    "waterlogged=true": {
+      "model": "modern_industrialization:block/pipe"
+    }
+  }
+}

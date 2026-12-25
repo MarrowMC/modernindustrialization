@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "rrr",
+    "mcm",
+    "rrr"
+  ],
+  "key": {
+    "m": "modern_industrialization:motor",
+    "r": "modern_industrialization:rubber_sheet",
+    "c": "modern_industrialization:tin_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:conveyor"
+  }
+}

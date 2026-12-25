@@ -1,0 +1,1876 @@
+namespace modernindustrialization
+
+// Authoritative `MiWorld` simulation engine for all 108 MI machines,
+// 8 tanks, 8 barrels, trash cans, creative storage units, and multi-pipe blocks.
+// Steady-state single-block tick and slot-transfer helpers are zero-allocation.
+
+/// One configurable item slot (supports player/machine lock and pipe I/O gating).
+@derive(Copy, Eq)
+pub struct CfgItemSlot {
+    /// Stored item stack.
+    pub stack: MiStack
+    /// Locked item hash (`0` when unlocked or locked-empty).
+    pub lock_hash: u64
+    /// Whether the slot is player-locked.
+    pub locked: bool
+    /// Whether pipes/automation may insert.
+    pub can_insert: bool
+    /// Whether pipes/automation may extract.
+    pub can_extract: bool
+    /// Whether players may insert (false for output slots).
+    pub player_insert: bool
+    /// Per-slot max count override (`1` for nuclear item hatch input, else `64`).
+    pub cap: u32
+}
+
+/// Constructs an input `CfgItemSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgItemSlot.input(cap: u32) -> CfgItemSlot {
+    CfgItemSlot { stack: MiStack.empty(), lock_hash: 0u64, locked: false, can_insert: true, can_extract: false, player_insert: true, cap }
+}
+
+/// Constructs an output `CfgItemSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgItemSlot.output() -> CfgItemSlot {
+    CfgItemSlot { stack: MiStack.empty(), lock_hash: 0u64, locked: false, can_insert: false, can_extract: true, player_insert: false, cap: 64u32 }
+}
+
+/// Constructs a bidirectional `CfgItemSlot` (Configurable Chest).
+@budget(max_heap_allocs: 0)
+pub fn CfgItemSlot.io() -> CfgItemSlot {
+    CfgItemSlot { stack: MiStack.empty(), lock_hash: 0u64, locked: false, can_insert: true, can_extract: true, player_insert: true, cap: 64u32 }
+}
+
+/// One configurable fluid slot (supports player/fixed lock and pipe I/O gating).
+@derive(Copy, Eq)
+pub struct CfgFluidSlot {
+    /// Stored (or locked) fluid hash.
+    pub fluid_hash: u64
+    /// Stored amount in mB.
+    pub amount: i64
+    /// Capacity in mB.
+    pub capacity: i64
+    /// Whether the slot is locked to `fluid_hash`.
+    pub locked: bool
+    /// Whether the lock is permanent (e.g. boiler water/steam, steam crafter steam slot).
+    pub fixed_lock: bool
+    /// Whether pipes/automation may insert.
+    pub can_insert: bool
+    /// Whether pipes/automation may extract.
+    pub can_extract: bool
+    /// Whether players may insert via bucket/tank.
+    pub player_insert: bool
+}
+
+/// Constructs a standard input `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgFluidSlot.input(cap: i64) -> CfgFluidSlot {
+    CfgFluidSlot { fluid_hash: 0u64, amount: 0i64, capacity: cap, locked: false, fixed_lock: false, can_insert: true, can_extract: false, player_insert: true }
+}
+
+/// Constructs a permanently locked input `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgFluidSlot.locked_input(cap: i64, fh: u64) -> CfgFluidSlot {
+    CfgFluidSlot { fluid_hash: fh, amount: 0i64, capacity: cap, locked: true, fixed_lock: true, can_insert: true, can_extract: false, player_insert: true }
+}
+
+/// Constructs a standard output `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgFluidSlot.output(cap: i64) -> CfgFluidSlot {
+    CfgFluidSlot { fluid_hash: 0u64, amount: 0i64, capacity: cap, locked: false, fixed_lock: false, can_insert: false, can_extract: true, player_insert: false }
+}
+
+/// Constructs a permanently locked output `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn CfgFluidSlot.locked_output(cap: i64, fh: u64) -> CfgFluidSlot {
+    CfgFluidSlot { fluid_hash: fh, amount: 0i64, capacity: cap, locked: true, fixed_lock: true, can_insert: false, can_extract: true, player_insert: false }
+}
+
+/// Constructs a bidirectional `CfgFluidSlot` (Configurable Tank / Large Tank).
+@budget(max_heap_allocs: 0)
+pub fn CfgFluidSlot.io(cap: i64) -> CfgFluidSlot {
+    CfgFluidSlot { fluid_hash: 0u64, amount: 0i64, capacity: cap, locked: false, fixed_lock: false, can_insert: true, can_extract: true, player_insert: true }
+}
+
+/// Runtime state of one placed MI machine (any of the 108 `MachineDef`s).
+pub struct MachineNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// Index into `MiCatalog.machines` (`0..108`).
+    pub def_idx: u32
+    /// Horizontal facing (`DIR_NORTH..=DIR_EAST`).
+    pub facing: u8
+    /// Configurable output face (`0..=5`).
+    pub output_dir: u8
+    /// Active visual state (synced to `BlockState` `active`).
+    pub active: bool
+    /// Last `active` synced to the world `BlockState`.
+    pub synced_active: bool
+    /// Last `facing` synced to the world `BlockState`.
+    pub synced_facing: u8
+    /// Last `hull_tier` synced to the world `BlockState`.
+    pub synced_hull: u8
+    /// Auto-extract items from `output_dir`.
+    pub ext_items: bool
+    /// Auto-extract fluids from `output_dir`.
+    pub ext_fluids: bool
+    /// Hull tier (`0..=4` for `MF_HULL_SWAP`, else `def.tier`).
+    pub hull_tier: u8
+    /// Installed upgrade card stack (`MF_HAS_UPGRADES`).
+    pub upgrade: MiStack
+    /// Whether a `redstone_control_module` is installed.
+    pub has_rs_mod: bool
+    /// `true` when the installed redstone module requires LOW signal (0).
+    pub rs_low: bool
+    /// Whether an `overdrive_module` is installed.
+    pub has_overdrive: bool
+    /// Cached redstone power at `pos` (`0..=15`).
+    pub rs_power: u8
+    /// Stored EU.
+    pub eu: i64
+    /// Configurable item slots (`0..ii` inputs, `ii..ii+io` outputs).
+    pub items: Vec<CfgItemSlot>
+    /// Configurable fluid slots (`0..fi` inputs, `fi..fi+fo` outputs).
+    pub fluids: Vec<CfgFluidSlot>
+    /// Active recipe index in `RecipeBook.recipes` (`-1` when idle).
+    pub active_recipe: i32
+    /// EU accumulated toward `recipe_energy`.
+    pub used_eu: i64
+    /// Total EU of the active recipe.
+    pub recipe_eu_total: i64
+    /// Current overclocked EU/t of the active recipe.
+    pub recipe_max_eu: i64
+    /// Current efficiency ticks (`0..=max_eff_ticks`).
+    pub eff_ticks: i32
+    /// Maximum efficiency ticks for the active recipe.
+    pub max_eff_ticks: i32
+    /// Whether a recipe finished on the latest tick.
+    pub finished_recipe: bool
+    /// Whether multiple recipes currently match the inputs.
+    pub matches_multiple: bool
+    /// Remaining gunpowder 2x overclock ticks (steam machines).
+    pub oc_ticks: u32
+    /// Boiler / nuclear hatch temperature (C).
+    pub temp: f64
+    /// Boiler / generator buffered fuel EU.
+    pub burn_eu_buf: i64
+    /// Boiler total EU of the currently burning item (`0` for fluid fuel).
+    pub burn_item_total: i64
+    /// Fractional steam buffer `[steam, hw_steam, hp_steam, hp_hw_steam]` in mB.
+    pub steam_buf: [i64; 4]
+    /// Water pump / replicator cycle counter.
+    pub aux_ticks: u32
+    /// Cached adjacent water source count (`0..=8`) for water pumps.
+    pub water_sources: u8
+    /// Last EU/t produced (generators / nuclear reactor).
+    pub last_eu_prod: i64
+    /// Multiblock selected shape index.
+    pub shape_idx: u8
+    /// Multiblock valid flag.
+    pub shape_valid: bool
+    /// Multiblock rematch requested flag.
+    pub needs_rematch: bool
+    /// Matched hatch coordinates (multiblock controllers).
+    pub hatches: Vec<BlockCoord>
+    /// Mismatched cells (capped at 128, for in-world preview/error highlight).
+    pub mb_errors: Vec<MbError>
+    /// Linked controller coordinate for hatches (`has_owner_ctrl`).
+    pub has_ctrl: bool
+    /// Linked controller coordinate.
+    pub ctrl_pos: BlockCoord
+    /// Placing/claiming player ID (for stats & advancements).
+    pub owner_pid: u32
+    /// Nuclear hatch remaining disintegrations for slot 0.
+    pub nuc_rem_desint: i32
+    /// Nuclear hatch EMA absorbed neutrons/t.
+    pub nuc_abs_avg: f64
+    /// Nuclear hatch EMA neutron flux/t.
+    pub nuc_flux_avg: f64
+    /// Nuclear hatch EMA EU heat generation/t (or reactor fuel EU/t).
+    pub nuc_eu_avg: f64
+    /// Nuclear reactor EMA steam EU/t production.
+    pub nuc_prod_avg: f64
+    /// Last comparator level pushed (`255` = unsynced).
+    pub last_comp: u8
+    /// Pending `overlapping_recipes` advancement trigger.
+    pub pending_overlap_adv: bool
+    /// Pending `built_multiblock` advancement trigger.
+    pub pending_mb_adv: bool
+}
+
+/// Runtime state of one placed Tank or Barrel (`0..16` in `MiCatalog.storages`).
+@derive(Copy, Eq)
+pub struct StorageNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// Index into `MiCatalog.storages` (`0..8` tank, `8..16` barrel).
+    pub spec_idx: u8
+    /// Stored item or fluid hash (`0` when empty and unlocked).
+    pub res_hash: u64
+    /// Stored item `meta_id` (`0` for tanks).
+    pub meta_id: u32
+    /// Stored count (items) or mB (fluid).
+    pub amount: i64
+    /// Locked flag (keeps `res_hash` when empty).
+    pub locked: bool
+    /// Last comparator output pushed (`255` = unsynced).
+    pub last_comp: u8
+    /// Barrel LMB cooldown ticks (prevents rapid double-extract).
+    pub cd_ticks: u8
+}
+
+/// One special marker block (`trash_can` or `creative_storage_unit`).
+@derive(Copy, Eq)
+pub struct SpecialNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// `0` = `trash_can`, `1` = `creative_storage_unit`.
+    pub kind: u8
+}
+
+/// Per-player aggregate statistics (for `/mi machines dump_stats`).
+@derive(Copy, Eq)
+pub struct PlayerStats {
+    /// Player entity ID (or persistent slot).
+    pub player_id: u32
+    /// Total items produced by owned machines.
+    pub items_produced: u64
+    /// Total recipes completed.
+    pub recipes_done: u64
+    /// Whether the player already received their first-join guidebook.
+    pub got_guidebook: bool
+}
+
+/// Authoritative world state for Modern Industrialization.
+pub struct MiWorld {
+    /// All placed machines (108 types).
+    pub machines: Vec<MachineNode>
+    /// All placed tanks and barrels.
+    pub storages: Vec<StorageNode>
+    /// All placed multi-pipe blocks (up to 3 pipes each).
+    pub pipes: Vec<PipeBlockNode>
+    /// All placed `trash_can` and `creative_storage_unit` blocks.
+    pub specials: Vec<SpecialNode>
+    /// Player statistics and first-join guidebook flags.
+    pub stats: Vec<PlayerStats>
+    /// Monotonic revision bumped on any structural/content change.
+    pub revision: u64
+    /// Monotonic pipe-topology revision (for network/render caching).
+    pub pipe_rev: u64
+}
+
+/// Creates an empty `MiWorld`.
+pub fn MiWorld.new() -> MiWorld {
+    MiWorld {
+        machines: Vec.new<MachineNode>(),
+        storages: Vec.new<StorageNode>(),
+        pipes: Vec.new<PipeBlockNode>(),
+        specials: Vec.new<SpecialNode>(),
+        stats: Vec.new<PlayerStats>(),
+        revision: 0u64,
+        pipe_rev: 0u64,
+    }
+}
+
+/// Clears all entries in `w`.
+pub fn MiWorld.clear(mut w: MiWorld) {
+    w.machines.clear()
+    w.storages.clear()
+    w.pipes.clear()
+    w.specials.clear()
+    w.stats.clear()
+    w.revision += 1u64
+    w.pipe_rev += 1u64
+}
+
+/// Constructs a fresh `MachineNode` for `def_idx`.
+pub fn machine_node_new(cat: MiCatalog, pos: BlockCoord, def_idx: u32, facing: u8, owner_pid: u32) -> MachineNode {
+    let d: view MachineDef = cat.machines[def_idx.to_u64()]
+    let f: u8 = if facing >= DIR_NORTH && facing <= DIR_EAST { facing } else { DIR_NORTH }
+    let out_d: u8 = if d.kind == MK_NUC_ITEM_HATCH || d.kind == MK_NUC_FLUID_HATCH { DIR_UP } else { dir_opp(f) }
+    let items: Vec<CfgItemSlot> = Vec.with_capacity<CfgItemSlot>((d.ii + d.io).to_u64())
+    let i: u8 = 0u8
+    while i < d.ii {
+        if d.kind == MK_CFG_CHEST {
+            items.push(CfgItemSlot.io())
+        } else if d.kind == MK_NUC_ITEM_HATCH {
+            items.push(CfgItemSlot.input(1u32))
+        } else {
+            items.push(CfgItemSlot.input(64u32))
+        }
+        i += 1u8
+    }
+    i = 0u8
+    while i < d.io {
+        items.push(CfgItemSlot.output())
+        i += 1u8
+    }
+
+    let fluids: Vec<CfgFluidSlot> = Vec.with_capacity<CfgFluidSlot>((d.fi + d.fo).to_u64())
+    if d.kind == MK_BOILER {
+        fluids.push(CfgFluidSlot.locked_input(d.fcap_mb, cat.h_water))
+        fluids.push(CfgFluidSlot.locked_output(d.fcap_mb, cat.h_steam))
+    } else if d.kind == MK_WATER_PUMP {
+        if d.fi > 0u8 { fluids.push(CfgFluidSlot.locked_input(d.fcap_mb, cat.h_steam)) }
+        fluids.push(CfgFluidSlot.locked_output(d.fcap_mb, cat.h_water))
+    } else if d.kind == MK_STEAM_TURBINE {
+        fluids.push(CfgFluidSlot.locked_input(d.fcap_mb, cat.h_steam))
+    } else if d.kind == MK_REPLICATOR {
+        fluids.push(CfgFluidSlot.locked_input(d.fcap_mb, cat.h_uu_matter))
+    } else if d.kind == MK_CFG_TANK || d.kind == MK_MB_LARGE_TANK {
+        let j: u8 = 0u8
+        while j < d.fi { fluids.push(CfgFluidSlot.io(d.fcap_mb)); j += 1u8 }
+    } else {
+        let j: u8 = 0u8
+        while j < d.fi {
+            // Last fluid input slot of a steam crafter is the permanently locked steam slot.
+            if d.kind == MK_STEAM_CRAFTER && j + 1u8 == d.fi {
+                fluids.push(CfgFluidSlot.locked_input(d.fcap_mb, cat.h_steam))
+            } else {
+                fluids.push(CfgFluidSlot.input(d.fcap_mb))
+            }
+            j += 1u8
+        }
+        j = 0u8
+        while j < d.fo {
+            fluids.push(CfgFluidSlot.output(d.fcap_mb))
+            j += 1u8
+        }
+    }
+
+    MachineNode {
+        pos, def_idx, facing: f, output_dir: out_d,
+        active: false, synced_active: false, synced_facing: f, synced_hull: 0u8,
+        ext_items: false, ext_fluids: false,
+        hull_tier: if (d.flags & MF_HULL_SWAP) != 0u32 { TIER_LV } else { d.tier },
+        upgrade: MiStack.empty(),
+        has_rs_mod: false, rs_low: false, has_overdrive: false, rs_power: 0u8,
+        eu: 0i64,
+        items: move items,
+        fluids: move fluids,
+        active_recipe: -1i32, used_eu: 0i64, recipe_eu_total: 0i64, recipe_max_eu: 0i64,
+        eff_ticks: 0i32, max_eff_ticks: 0i32, finished_recipe: false, matches_multiple: false,
+        oc_ticks: 0u32,
+        temp: 0.0f64, burn_eu_buf: 0i64, burn_item_total: 0i64, steam_buf: [0i64; 4],
+        aux_ticks: 0u32, water_sources: 0u8, last_eu_prod: 0i64,
+        shape_idx: 0u8, shape_valid: false, needs_rematch: mk_is_multiblock(d.kind),
+        hatches: Vec.new<BlockCoord>(),
+        mb_errors: Vec.new<MbError>(),
+        has_ctrl: false, ctrl_pos: BlockCoord.new(0i32, 0i32, 0i32, 0i32),
+        owner_pid,
+        nuc_rem_desint: 0i32, nuc_abs_avg: 0.0f64, nuc_flux_avg: 0.0f64,
+        nuc_eu_avg: 0.0f64, nuc_prod_avg: 0.0f64,
+        last_comp: 255u8,
+        pending_overlap_adv: false, pending_mb_adv: false,
+    }
+}
+
+/// Finds a machine index by `pos`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_machine(w: MiWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        if w.machines[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a storage (tank/barrel) index by `pos`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_storage(w: MiWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.storages.len() {
+        if w.storages[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a pipe block index by `pos`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_pipe(w: MiWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.pipes.len() {
+        if w.pipes[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Finds a special block (`trash_can` / `creative_storage_unit`) index by `pos`.
+@budget(max_heap_allocs: 0)
+pub fn world_find_special(w: MiWorld, pos: BlockCoord) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < w.specials.len() {
+        if w.specials[i].pos == pos { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Marks nearby multiblock controllers in `dim` for shape rematch.
+@budget(max_heap_allocs: 0)
+pub fn world_mark_mb_dirty(mut w: MiWorld, cat: MiCatalog, pos: BlockCoord) {
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        let k: u8 = cat.machines[w.machines[i].def_idx.to_u64()].kind
+        if mk_is_multiblock(k) && w.machines[i].pos.dim == pos.dim {
+            let dx: i32 = w.machines[i].pos.x - pos.x
+            let dy: i32 = w.machines[i].pos.y - pos.y
+            let dz: i32 = w.machines[i].pos.z - pos.z
+            if dx >= -16i32 && dx <= 16i32 && dy >= -36i32 && dy <= 16i32 && dz >= -16i32 && dz <= 16i32 {
+                w.machines[i].needs_rematch = true
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Returns the effective EU capacity of `m` (accounts for swapped hull tier).
+@budget(max_heap_allocs: 0)
+pub fn mach_eu_cap(cat: MiCatalog, m: MachineNode) -> i64 {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    if (d.flags & MF_HULL_SWAP) != 0u32 {
+        tier_eu(m.hull_tier) * 100i64
+    } else {
+        d.eu_cap
+    }
+}
+
+/// Returns `true` when `m`'s redstone control module allows normal operation.
+@budget(max_heap_allocs: 0)
+pub fn mach_rs_allowed(m: MachineNode) -> bool {
+    if !m.has_rs_mod { return true }
+    if m.rs_low { m.rs_power == 0u8 } else { m.rs_power > 0u8 }
+}
+
+/// Returns extra max EU/t from `m`'s installed upgrade cards.
+@budget(max_heap_allocs: 0)
+pub fn mach_upgrade_bonus(cat: MiCatalog, m: MachineNode) -> i64 {
+    if m.upgrade.is_empty() { return 0i64 }
+    let per: i64 = cat_upgrade_eu(cat, m.upgrade.item_hash)
+    per * m.upgrade.count.to_i64()
+}
+
+/// Returns effective max recipe EU/t for `m`.
+@budget(max_heap_allocs: 0)
+pub fn mach_max_recipe_eu(cat: MiCatalog, m: MachineNode) -> i64 {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    if d.kind == MK_STEAM_CRAFTER || d.kind == MK_MB_STEAM_CRAFTER {
+        if m.oc_ticks > 0u32 { d.max_eu * 2i64 } else { d.max_eu }
+    } else if d.kind == MK_MB_EBF {
+        d.max_eu + mach_upgrade_bonus(cat, m)
+    } else {
+        d.max_eu + mach_upgrade_bonus(cat, m)
+    }
+}
+
+/// Returns `true` when `m` accepts EU of `cable_tier` on `face` (and returns `(can_in, can_out)`).
+@budget(max_heap_allocs: 0)
+pub fn mach_energy_io(cat: MiCatalog, m: MachineNode, face: u8, cable_tier: u8) -> (bool, bool) {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    if d.kind == MK_ELEC_CRAFTER || (d.kind == MK_WATER_PUMP && d.tier == 2u8) {
+        (cable_tier == m.hull_tier, false)
+    } else if d.kind == MK_STEAM_TURBINE || d.kind == MK_DIESEL_GEN || d.kind == MK_ENERGY_OUT_HATCH {
+        (false, cable_tier == d.tier && (face == m.output_dir || face == DIR_NONE))
+    } else if d.kind == MK_ENERGY_IN_HATCH {
+        (cable_tier == d.tier, false)
+    } else if d.kind == MK_STORAGE_UNIT {
+        if cable_tier != d.tier { return (false, false) }
+        if face == m.output_dir { (false, true) } else { (true, false) }
+    } else if d.kind == MK_TRANSFORMER {
+        let from_t: u8 = d.base_eu.to_u8()
+        let to_t: u8 = d.max_eu.to_u8()
+        let step_up: bool = (d.flags & MF_STEP_UP) != 0u32
+        if step_up {
+            // 1 output face (`output_dir`), 5 input faces.
+            if face == m.output_dir { (false, cable_tier == to_t) } else { (cable_tier == from_t, false) }
+        } else {
+            // 1 input face (`output_dir`), 5 output faces.
+            if face == m.output_dir { (cable_tier == from_t, false) } else { (false, cable_tier == to_t) }
+        }
+    } else {
+        (false, false)
+    }
+}
+
+/// Inserts up to `amt` into a single `CfgItemSlot` (returns accepted count).
+@budget(max_heap_allocs: 0)
+pub fn slot_insert_item(mut s: CfgItemSlot, ih: u64, meta: u32, amt: u32, max_stack: u32, simulate: bool) -> u32 {
+    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    if s.locked && s.lock_hash != ih { return 0u32 }
+    if !s.stack.is_empty() && (s.stack.item_hash != ih || s.stack.meta_id != meta) { return 0u32 }
+    let lim: u32 = if s.cap < max_stack { s.cap } else { max_stack }
+    if s.stack.count >= lim { return 0u32 }
+    let room: u32 = lim - s.stack.count
+    let take: u32 = if amt < room { amt } else { room }
+    if !simulate && take > 0u32 {
+        s.stack = MiStack.new(ih, meta, s.stack.count + take)
+    }
+    take
+}
+
+/// Inserts up to `amt` into `m`'s pipe-insertable item slots (locked/matching first).
+@budget(max_heap_allocs: 0)
+pub fn mach_insert_item(mut m: MachineNode, ih: u64, meta: u32, amt: u32, max_stack: u32, simulate: bool) -> u32 {
+    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    let rem: u32 = amt
+    // Pass 0: matching or locked-to-item slots; Pass 1: empty unlocked slots.
+    let pass: u32 = 0u32
+    while pass < 2u32 && rem > 0u32 {
+        let i: u64 = 0u64
+        while i < m.items.len() && rem > 0u32 {
+            if m.items[i].can_insert {
+                let pref: bool = (!m.items[i].stack.is_empty() && m.items[i].stack.item_hash == ih)
+                    || (m.items[i].locked && m.items[i].lock_hash == ih)
+                if (pass == 0u32 && pref) || (pass == 1u32 && !pref) {
+                    let got: u32 = slot_insert_item(mut m.items[i], ih, meta, rem, max_stack, simulate)
+                    rem -= got
+                }
+            }
+            i += 1u64
+        }
+        pass += 1u32
+    }
+    amt - rem
+}
+
+/// Inserts up to `amt` into `m`'s output (`can_extract && !can_insert`) item slots.
+@budget(max_heap_allocs: 0)
+pub fn mach_insert_output_item(mut m: MachineNode, ih: u64, meta: u32, amt: u32, max_stack: u32, simulate: bool) -> u32 {
+    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    let rem: u32 = amt
+    let pass: u32 = 0u32
+    while pass < 2u32 && rem > 0u32 {
+        let i: u64 = 0u64
+        while i < m.items.len() && rem > 0u32 {
+            if m.items[i].can_extract && !m.items[i].can_insert {
+                let pref: bool = (!m.items[i].stack.is_empty() && m.items[i].stack.item_hash == ih)
+                    || (m.items[i].locked && m.items[i].lock_hash == ih)
+                if (pass == 0u32 && pref) || (pass == 1u32 && !pref) {
+                    let got: u32 = slot_insert_item(mut m.items[i], ih, meta, rem, max_stack, simulate)
+                    rem -= got
+                }
+            }
+            i += 1u64
+        }
+        pass += 1u32
+    }
+    amt - rem
+}
+
+/// Extracts up to `max_amt` matching `(ih, meta)` (or any when `ih == 0`) from `m`'s extractable item slots.
+@budget(max_heap_allocs: 0)
+pub fn mach_extract_item(mut m: MachineNode, ih: u64, meta: u32, max_amt: u32, simulate: bool) -> MiStack {
+    if max_amt == 0u32 { return MiStack.empty() }
+    let i: u64 = 0u64
+    while i < m.items.len() {
+        if m.items[i].can_extract && !m.items[i].stack.is_empty() {
+            let st: MiStack = m.items[i].stack
+            if ih == 0u64 || (st.item_hash == ih && st.meta_id == meta) {
+                let take: u32 = if max_amt < st.count { max_amt } else { st.count }
+                if !simulate {
+                    m.items[i].stack = MiStack.new(st.item_hash, st.meta_id, st.count - take)
+                }
+                return MiStack.new(st.item_hash, st.meta_id, take)
+            }
+        }
+        i += 1u64
+    }
+    MiStack.empty()
+}
+
+/// Inserts up to `amt` mB into a single `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn slot_insert_fluid(mut s: CfgFluidSlot, fh: u64, amt: i64, simulate: bool) -> i64 {
+    if fh == 0u64 || amt <= 0i64 { return 0i64 }
+    if s.locked && s.fluid_hash != fh { return 0i64 }
+    if s.amount > 0i64 && s.fluid_hash != fh { return 0i64 }
+    if s.amount >= s.capacity { return 0i64 }
+    let room: i64 = s.capacity - s.amount
+    let take: i64 = if amt < room { amt } else { room }
+    if !simulate && take > 0i64 {
+        s.fluid_hash = fh
+        s.amount += take
+    }
+    take
+}
+
+/// Extracts up to `amt` mB from a single `CfgFluidSlot`.
+@budget(max_heap_allocs: 0)
+pub fn slot_extract_fluid(mut s: CfgFluidSlot, fh: u64, amt: i64, simulate: bool) -> (u64, i64) {
+    if amt <= 0i64 || s.amount <= 0i64 || s.fluid_hash == 0u64 { return (0u64, 0i64) }
+    if fh != 0u64 && s.fluid_hash != fh { return (0u64, 0i64) }
+    let got_h: u64 = s.fluid_hash
+    let take: i64 = if amt < s.amount { amt } else { s.amount }
+    if !simulate && take > 0i64 {
+        s.amount -= take
+        if s.amount == 0i64 && !s.locked { s.fluid_hash = 0u64 }
+    }
+    (got_h, take)
+}
+
+/// Inserts up to `amt` mB into `m`'s pipe-insertable fluid slots.
+@budget(max_heap_allocs: 0)
+pub fn mach_insert_fluid(mut m: MachineNode, fh: u64, amt: i64, simulate: bool) -> i64 {
+    if fh == 0u64 || amt <= 0i64 { return 0i64 }
+    let rem: i64 = amt
+    let pass: u32 = 0u32
+    while pass < 2u32 && rem > 0i64 {
+        let i: u64 = 0u64
+        while i < m.fluids.len() && rem > 0i64 {
+            if m.fluids[i].can_insert {
+                let pref: bool = m.fluids[i].fluid_hash == fh && (m.fluids[i].amount > 0i64 || m.fluids[i].locked)
+                if (pass == 0u32 && pref) || (pass == 1u32 && !pref) {
+                    rem -= slot_insert_fluid(mut m.fluids[i], fh, rem, simulate)
+                }
+            }
+            i += 1u64
+        }
+        pass += 1u32
+    }
+    amt - rem
+}
+
+/// Inserts up to `amt` mB into `m`'s output fluid slots.
+@budget(max_heap_allocs: 0)
+pub fn mach_insert_output_fluid(mut m: MachineNode, fh: u64, amt: i64, simulate: bool) -> i64 {
+    if fh == 0u64 || amt <= 0i64 { return 0i64 }
+    let rem: i64 = amt
+    let pass: u32 = 0u32
+    while pass < 2u32 && rem > 0i64 {
+        let i: u64 = 0u64
+        while i < m.fluids.len() && rem > 0i64 {
+            if m.fluids[i].can_extract && !m.fluids[i].can_insert {
+                let pref: bool = m.fluids[i].fluid_hash == fh && (m.fluids[i].amount > 0i64 || m.fluids[i].locked)
+                if (pass == 0u32 && pref) || (pass == 1u32 && !pref) {
+                    rem -= slot_insert_fluid(mut m.fluids[i], fh, rem, simulate)
+                }
+            }
+            i += 1u64
+        }
+        pass += 1u32
+    }
+    amt - rem
+}
+
+/// Extracts up to `amt` mB of `fh` (or any when `0`) from `m`'s extractable fluid slots.
+@budget(max_heap_allocs: 0)
+pub fn mach_extract_fluid(mut m: MachineNode, fh: u64, amt: i64, simulate: bool) -> (u64, i64) {
+    if amt <= 0i64 { return (0u64, 0i64) }
+    let chosen: u64 = fh
+    let got_tot: i64 = 0i64
+    let i: u64 = 0u64
+    while i < m.fluids.len() && got_tot < amt {
+        if m.fluids[i].can_extract && m.fluids[i].amount > 0i64 {
+            let (h, g) = slot_extract_fluid(mut m.fluids[i], chosen, amt - got_tot, simulate)
+            if g > 0i64 {
+                chosen = h
+                got_tot += g
+            }
+        }
+        i += 1u64
+    }
+    if got_tot == 0i64 { (0u64, 0i64) } else { (chosen, got_tot) }
+}
+
+/// Toggles lock-all on every non-fixed slot of `m`.
+@budget(max_heap_allocs: 0)
+pub fn mach_toggle_lock_all(mut m: MachineNode) {
+    let any_locked: bool = false
+    let i: u64 = 0u64
+    while i < m.items.len() {
+        if m.items[i].locked { any_locked = true }
+        i += 1u64
+    }
+    i = 0u64
+    while i < m.fluids.len() {
+        if !m.fluids[i].fixed_lock && m.fluids[i].locked { any_locked = true }
+        i += 1u64
+    }
+    let want: bool = !any_locked
+    i = 0u64
+    while i < m.items.len() {
+        if want {
+            if !m.items[i].stack.is_empty() {
+                m.items[i].locked = true
+                m.items[i].lock_hash = m.items[i].stack.item_hash
+            }
+        } else {
+            m.items[i].locked = false
+            m.items[i].lock_hash = 0u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < m.fluids.len() {
+        if !m.fluids[i].fixed_lock {
+            if want {
+                if m.fluids[i].amount > 0i64 { m.fluids[i].locked = true }
+            } else {
+                m.fluids[i].locked = false
+                if m.fluids[i].amount == 0i64 { m.fluids[i].fluid_hash = 0u64 }
+            }
+        }
+        i += 1u64
+    }
+}
+
+/// Inserts into a `StorageNode` (tank or barrel). Returns accepted amount.
+@budget(max_heap_allocs: 0)
+pub fn storage_insert(cat: MiCatalog, mut s: StorageNode, rh: u64, meta: u32, amt: i64, max_stack: u32, simulate: bool) -> i64 {
+    if rh == 0u64 || amt <= 0i64 { return 0i64 }
+    let sp: StorageSpec = cat.storages[s.spec_idx.to_u64()]
+    if sp.creative {
+        if s.res_hash == 0u64 && !simulate {
+            s.res_hash = rh
+            s.meta_id = if sp.is_tank { 0u32 } else { meta }
+            s.amount = MI_I32_MAX
+        }
+        return if s.res_hash == 0u64 || s.res_hash == rh { amt } else { 0i64 }
+    }
+    let m: u32 = if sp.is_tank { 0u32 } else { meta }
+    if s.res_hash != 0u64 && (s.res_hash != rh || (!sp.is_tank && s.meta_id != m)) { return 0i64 }
+    let cap: i64 = if sp.is_tank { sp.cap } else { sp.cap * (if max_stack == 0u32 { 64i64 } else { max_stack.to_i64() }) }
+    if s.amount >= cap { return 0i64 }
+    let room: i64 = cap - s.amount
+    let take: i64 = if amt < room { amt } else { room }
+    if !simulate && take > 0i64 {
+        s.res_hash = rh
+        s.meta_id = m
+        s.amount += take
+    }
+    take
+}
+
+/// Extracts from a `StorageNode` (tank or barrel). Returns `(res_hash, meta_id, extracted)`.
+@budget(max_heap_allocs: 0)
+pub fn storage_extract(cat: MiCatalog, mut s: StorageNode, want_h: u64, want_meta: u32, max_amt: i64, simulate: bool) -> (u64, u32, i64) {
+    if max_amt <= 0i64 || s.res_hash == 0u64 { return (0u64, 0u32, 0i64) }
+    let sp: StorageSpec = cat.storages[s.spec_idx.to_u64()]
+    if want_h != 0u64 && (s.res_hash != want_h || (!sp.is_tank && s.meta_id != want_meta)) {
+        return (0u64, 0u32, 0i64)
+    }
+    if sp.creative {
+        return (s.res_hash, s.meta_id, max_amt)
+    }
+    if s.amount <= 0i64 { return (0u64, 0u32, 0i64) }
+    let take: i64 = if max_amt < s.amount { max_amt } else { s.amount }
+    let rh: u64 = s.res_hash
+    let rm: u32 = s.meta_id
+    if !simulate {
+        s.amount -= take
+        if s.amount == 0i64 && !s.locked {
+            s.res_hash = 0u64
+            s.meta_id = 0u32
+        }
+    }
+    (rh, rm, take)
+}
+
+/// Computes `0..=15` comparator signal for `val / cap`.
+@budget(max_heap_allocs: 0)
+pub fn calc_comparator(val: i64, cap: i64) -> u8 {
+    if val <= 0i64 || cap <= 0i64 { return 0u8 }
+    if val >= cap { return 15u8 }
+    let frac: f64 = val.to_f64() / cap.to_f64()
+    let lv: i32 = (frac * 14.0f64).to_i32() + 1i32
+    std.num.clamp(lv, 1i32, 15i32).to_u8()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn try_make_steam_node(
+    mut m: MachineNode,
+    buf_idx: u64,
+    water_h: u64,
+    steam_h: u64,
+    eu_per_mb: i64,
+    temp_max: f64,
+    max_eu_prod: i64,
+    eu_per_deg: i64,
+    spw: i32,
+) -> f64 {
+    if m.temp <= 100.0f64 || temp_max <= 100.0f64 || eu_per_mb <= 0i64 { return 0.0f64 }
+    let ratio: f64 = (m.temp - 100.0f64) / (temp_max - 100.0f64)
+    let prod_max: i64 = (ratio * max_eu_prod.to_f64() / eu_per_mb.to_f64()).to_i64()
+    if prod_max <= 0i64 { return 0.0f64 }
+    let can_ins: i64 = mach_insert_output_fluid(mut m, steam_h, prod_max, true)
+    if can_ins <= 0i64 { return 0.0f64 }
+    let w2s: i64 = if spw < 1i32 { 16i64 } else { spw.to_i64() }
+    let cur_buf: i64 = m.steam_buf[buf_idx]
+    if can_ins > cur_buf {
+        let need_w: i64 = (can_ins - cur_buf + w2s - 1i64) / w2s
+        let got_w: i64 = 0i64
+        let i: u64 = 0u64
+        while i < m.fluids.len() && got_w < need_w {
+            if m.fluids[i].can_insert && m.fluids[i].fluid_hash == water_h && m.fluids[i].amount > 0i64 {
+                let (_h, g) = slot_extract_fluid(mut m.fluids[i], water_h, need_w - got_w, false)
+                got_w += g
+            }
+            i += 1u64
+        }
+        m.steam_buf[buf_idx] += got_w * w2s
+    }
+    let avail: i64 = if prod_max < m.steam_buf[buf_idx] { prod_max } else { m.steam_buf[buf_idx] }
+    if avail <= 0i64 { return 0.0f64 }
+    let produced: i64 = mach_insert_output_fluid(mut m, steam_h, avail, false)
+    m.steam_buf[buf_idx] -= produced
+    let eu_p: f64 = (produced * eu_per_mb).to_f64()
+    let nt: f64 = m.temp - eu_p / (if eu_per_deg < 1i64 { 1.0f64 } else { eu_per_deg.to_f64() })
+    m.temp = if nt < 0.0f64 { 0.0f64 } else { nt }
+    eu_p
+}
+
+/// Runs one `SteamHeaterComponent` tick on a single-block boiler or nuclear fluid hatch.
+@budget(max_heap_allocs: 0)
+pub fn steam_heater_tick_node(
+    cat: MiCatalog,
+    mut m: MachineNode,
+    temp_max: f64,
+    max_eu_prod: i64,
+    eu_per_deg: i64,
+    accept_lp: bool,
+    accept_hp: bool,
+    continuous: bool,
+    spw: i32,
+) -> f64 {
+    let lp: f64 = 0.0f64
+    if accept_lp {
+        lp = try_make_steam_node(mut m, 0u64, cat.h_water, cat.h_steam, 1i64, temp_max, max_eu_prod, eu_per_deg, spw)
+        if lp == 0.0f64 {
+            lp = try_make_steam_node(mut m, 1u64, cat.h_heavy_water, cat.h_heavy_water_steam, 1i64, temp_max, max_eu_prod, eu_per_deg, spw)
+        }
+    }
+    let hp: f64 = 0.0f64
+    if accept_hp {
+        hp = try_make_steam_node(mut m, 2u64, cat.h_hp_water, cat.h_hp_steam, 8i64, temp_max, max_eu_prod, eu_per_deg, spw)
+        if hp == 0.0f64 {
+            hp = try_make_steam_node(mut m, 3u64, cat.h_hp_heavy_water, cat.h_hp_heavy_water_steam, 8i64, temp_max, max_eu_prod, eu_per_deg, spw)
+        }
+    }
+    let tot: f64 = lp + hp
+    if continuous && eu_per_deg > 0i64 {
+        let loss: f64 = 0.8f64 * (max_eu_prod.to_f64() - tot) / eu_per_deg.to_f64()
+        if loss > 0.0f64 {
+            let nt: f64 = m.temp - loss
+            m.temp = if nt < 0.0f64 { 0.0f64 } else { nt }
+        }
+    }
+    tot
+}
+
+/// Checks/consumes recipe inputs and checks/inserts outputs on a single-block `MachineNode` (zero-alloc).
+@budget(max_heap_allocs: 0)
+priv fn sb_take_inputs(rb: RecipeBook, mut m: MachineNode, r: MachineRecipe, simulate: bool, mut rng: prim.SplitMix64) -> bool {
+    let used_i: [u32; 27] = [0u32; 27]
+    let k: u64 = 0u64
+    while k < r.ii_len.to_u64() {
+        let e: RecEntry = rb.entries[r.ii_off.to_u64() + k]
+        let skip: bool = !simulate && e.prob_bps < 10000u16 && (rng.next_u64() % 10000u64) >= e.prob_bps.to_u64()
+        if !skip {
+            let rem: u32 = e.amount.to_u32()
+            let s: u64 = 0u64
+            while s < m.items.len() && s < 27u64 && rem > 0u32 {
+                if m.items[s].can_insert && !m.items[s].stack.is_empty() && rb_entry_matches(rb, e, m.items[s].stack.item_hash) {
+                    let avail: u32 = m.items[s].stack.count - used_i[s]
+                    let take: u32 = if rem < avail { rem } else { avail }
+                    if take > 0u32 {
+                        if simulate { used_i[s] += take }
+                        rem -= take
+                        if !simulate {
+                            let st: MiStack = m.items[s].stack
+                            m.items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - take)
+                        }
+                    }
+                }
+                s += 1u64
+            }
+            if rem > 0u32 { return false }
+        }
+        k += 1u64
+    }
+    let used_f: [i64; 12] = [0i64; 12]
+    k = 0u64
+    while k < r.fi_len.to_u64() {
+        let e: RecEntry = rb.entries[r.fi_off.to_u64() + k]
+        let skip: bool = !simulate && e.prob_bps < 10000u16 && (rng.next_u64() % 10000u64) >= e.prob_bps.to_u64()
+        if !skip {
+            let rem: i64 = e.amount
+            let s: u64 = 0u64
+            while s < m.fluids.len() && s < 12u64 && rem > 0i64 {
+                if m.fluids[s].can_insert && m.fluids[s].amount > 0i64 && rb_entry_matches(rb, e, m.fluids[s].fluid_hash) {
+                    let avail: i64 = m.fluids[s].amount - used_f[s]
+                    let take: i64 = if rem < avail { rem } else { avail }
+                    if take > 0i64 {
+                        if simulate { used_f[s] += take }
+                        rem -= take
+                        if !simulate {
+                            let _ = slot_extract_fluid(mut m.fluids[s], m.fluids[s].fluid_hash, take, false)
+                        }
+                    }
+                }
+                s += 1u64
+            }
+            if rem > 0i64 { return false }
+        }
+        k += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sb_put_outputs(cat: MiCatalog, rb: RecipeBook, mut m: MachineNode, r: MachineRecipe, simulate: bool, mut rng: prim.SplitMix64) -> bool {
+    let sim_ih: [u64; 27] = [0u64; 27]
+    let sim_ic: [u32; 27] = [0u32; 27]
+    let si: u64 = 0u64
+    while si < m.items.len() && si < 27u64 {
+        sim_ih[si] = if !m.items[si].stack.is_empty() { m.items[si].stack.item_hash } else if m.items[si].locked { m.items[si].lock_hash } else { 0u64 }
+        sim_ic[si] = m.items[si].stack.count
+        si += 1u64
+    }
+    let k: u64 = 0u64
+    while k < r.io_len.to_u64() {
+        let e: RecEntry = rb.entries[r.io_off.to_u64() + k]
+        let ms: u32 = cat_max_stack(cat, e.hash)
+        if simulate {
+            let rem: u32 = e.amount.to_u32()
+            let pass: u32 = 0u32
+            while pass < 2u32 && rem > 0u32 {
+                let s: u64 = 0u64
+                while s < m.items.len() && s < 27u64 && rem > 0u32 {
+                    if m.items[s].can_extract && !m.items[s].can_insert {
+                        let ok: bool = if pass == 0u32 { sim_ih[s] == e.hash } else { sim_ih[s] == 0u64 && !m.items[s].locked }
+                        if ok && sim_ic[s] < ms {
+                            let take: u32 = if rem < ms - sim_ic[s] { rem } else { ms - sim_ic[s] }
+                            sim_ih[s] = e.hash
+                            sim_ic[s] += take
+                            rem -= take
+                        }
+                    }
+                    s += 1u64
+                }
+                pass += 1u32
+            }
+            if rem > 0u32 { return false }
+        } else {
+            let hit: bool = e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
+            if hit {
+                let _ = mach_insert_output_item(mut m, e.hash, 0u32, e.amount.to_u32(), ms, false)
+            }
+        }
+        k += 1u64
+    }
+
+    let sim_fh: [u64; 12] = [0u64; 12]
+    let sim_fa: [i64; 12] = [0i64; 12]
+    si = 0u64
+    while si < m.fluids.len() && si < 12u64 {
+        sim_fh[si] = if m.fluids[si].amount > 0i64 || m.fluids[si].locked { m.fluids[si].fluid_hash } else { 0u64 }
+        sim_fa[si] = m.fluids[si].amount
+        si += 1u64
+    }
+    k = 0u64
+    while k < r.fo_len.to_u64() {
+        let e: RecEntry = rb.entries[r.fo_off.to_u64() + k]
+        if simulate {
+            let rem: i64 = e.amount
+            let pass: u32 = 0u32
+            while pass < 2u32 && rem > 0i64 {
+                let s: u64 = 0u64
+                while s < m.fluids.len() && s < 12u64 && rem > 0i64 {
+                    if m.fluids[s].can_extract && !m.fluids[s].can_insert {
+                        let ok: bool = if pass == 0u32 { sim_fh[s] == e.hash } else { sim_fh[s] == 0u64 && !m.fluids[s].locked }
+                        let cap: i64 = m.fluids[s].capacity
+                        if ok && sim_fa[s] < cap {
+                            let take: i64 = if rem < cap - sim_fa[s] { rem } else { cap - sim_fa[s] }
+                            sim_fh[s] = e.hash
+                            sim_fa[s] += take
+                            rem -= take
+                        }
+                    }
+                    s += 1u64
+                }
+                pass += 1u32
+            }
+            if rem > 0i64 { return false }
+        } else {
+            let hit: bool = e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
+            if hit {
+                let _ = mach_insert_output_fluid(mut m, e.hash, e.amount, false)
+            }
+        }
+        k += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn sb_consume_eu(cat: MiCatalog, mut m: MachineNode, is_steam: bool, max_eu: i64, simulate: bool) -> i64 {
+    if max_eu <= 0i64 { return 0i64 }
+    if is_steam {
+        let rem: i64 = max_eu
+        let i: u64 = 0u64
+        while i < m.fluids.len() && rem > 0i64 {
+            if m.fluids[i].can_insert && m.fluids[i].fluid_hash == cat.h_steam && m.fluids[i].amount > 0i64 {
+                let (_h, g) = slot_extract_fluid(mut m.fluids[i], cat.h_steam, rem, simulate)
+                rem -= g
+            }
+            i += 1u64
+        }
+        max_eu - rem
+    } else {
+        let take: i64 = if max_eu < m.eu { max_eu } else { m.eu }
+        if !simulate { m.eu -= take }
+        take
+    }
+}
+
+/// Ticks one single-block machine (`@budget(max_heap_allocs: 0)`). Returns `true` if state changed.
+@budget(max_heap_allocs: 0)
+pub fn tick_single_machine(
+    cat: MiCatalog,
+    rb: RecipeBook,
+    cfg: MiConfig,
+    mut m: MachineNode,
+    mut rng: prim.SplitMix64,
+) -> bool {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    let enabled: bool = mach_rs_allowed(m)
+
+    if d.kind == MK_STEAM_CRAFTER || d.kind == MK_ELEC_CRAFTER {
+        let is_steam: bool = d.kind == MK_STEAM_CRAFTER
+        if is_steam && m.oc_ticks > 0u32 { m.oc_ticks -= 1u32 }
+        if m.finished_recipe {
+            m.finished_recipe = false
+            if m.eff_ticks == 0i32 && m.used_eu == 0i64 { m.active_recipe = -1i32 }
+        }
+        let base_eu: i64 = if is_steam && m.oc_ticks > 0u32 { d.base_eu * 2i64 } else { d.base_eu }
+        let max_eu: i64 = mach_max_recipe_eu(cat, m)
+        let ban_eu: i64 = if is_steam { d.max_eu } else { max_eu }
+        let started: bool = false
+
+        if m.used_eu == 0i64 && enabled && sb_consume_eu(cat, mut m, is_steam, 1i64, true) == 1i64 {
+            // Try reusing active recipe first (preserves efficiency!).
+            if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
+                let ar: MachineRecipe = rb.recipes[m.active_recipe.to_u64()]
+                if ar.eu <= ban_eu && sb_take_inputs(rb, mut m, ar, true, mut rng) && sb_put_outputs(cat, rb, mut m, ar, true, mut rng) {
+                    let _ = sb_take_inputs(rb, mut m, ar, false, mut rng)
+                    m.recipe_eu_total = recipe_total_eu(ar)
+                    m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, m.recipe_eu_total)
+                    if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
+                    started = true
+                }
+            } else if d.rec_type.to_u64() < RT_COUNT {
+                let off: u64 = rb.type_off[d.rec_type.to_u64()].to_u64()
+                let end: u64 = off + rb.type_len[d.rec_type.to_u64()].to_u64()
+                let found: i32 = -1i32
+                let multi: bool = false
+                let ri: u64 = off
+                while ri < end {
+                    let cr: MachineRecipe = rb.recipes[ri]
+                    if cr.eu <= ban_eu && sb_take_inputs(rb, mut m, cr, true, mut rng) && sb_put_outputs(cat, rb, mut m, cr, true, mut rng) {
+                        if found < 0i32 { found = ri.to_i32() } else { multi = true; break }
+                    }
+                    ri += 1u64
+                }
+                if multi && !m.matches_multiple { m.pending_overlap_adv = true }
+                m.matches_multiple = multi
+                if found >= 0i32 {
+                    let ar: MachineRecipe = rb.recipes[found.to_u64()]
+                    let _ = sb_take_inputs(rb, mut m, ar, false, mut rng)
+                    m.active_recipe = found
+                    m.recipe_eu_total = recipe_total_eu(ar)
+                    m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, m.recipe_eu_total)
+                    m.eff_ticks = 0i32
+                    started = true
+                }
+            }
+        }
+
+        let eu_used: i64 = 0i64
+        let is_act: bool = false
+        if m.active_recipe >= 0i32 && m.active_recipe.to_u64() < rb.recipes.len() {
+            let ar: MachineRecipe = rb.recipes[m.active_recipe.to_u64()]
+            m.max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, m.recipe_eu_total)
+            if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
+            if (m.used_eu > 0i64 || started) && enabled {
+                m.recipe_max_eu = crafter_recipe_max_eu(base_eu, max_eu, ar.eu, m.recipe_eu_total, m.eff_ticks)
+                let rem: i64 = m.recipe_eu_total - m.used_eu
+                let want: i64 = if m.recipe_max_eu < rem { m.recipe_max_eu } else { rem }
+                eu_used = sb_consume_eu(cat, mut m, is_steam, want, false)
+                is_act = eu_used > 0i64
+                m.used_eu += eu_used
+                if m.used_eu >= m.recipe_eu_total {
+                    let _ = sb_put_outputs(cat, rb, mut m, ar, false, mut rng)
+                    m.used_eu = 0i64
+                    m.finished_recipe = true
+                }
+            } else if m.has_overdrive && !is_steam && enabled {
+                eu_used = sb_consume_eu(cat, mut m, false, m.recipe_max_eu, false)
+                is_act = eu_used > 0i64
+            }
+        }
+
+        if m.finished_recipe {
+            if m.eff_ticks < m.max_eff_ticks { m.eff_ticks += 1i32 }
+        } else if eu_used < m.recipe_max_eu && m.eff_ticks > 0i32 {
+            m.eff_ticks -= 1i32
+        }
+        if !m.finished_recipe && m.eff_ticks == 0i32 && m.used_eu == 0i64 {
+            m.active_recipe = -1i32
+            m.recipe_max_eu = 0i64
+        }
+        let prev_act: bool = m.active
+        m.active = is_act
+        return is_act || prev_act != is_act || m.finished_recipe
+    }
+
+    if d.kind == MK_BOILER {
+        let max_p: i64 = d.max_eu // 8 bronze, 16 steel
+        let epd: i64 = 8i64
+        let tmax: f64 = 1500.0f64
+        let _ = steam_heater_tick_node(cat, mut m, tmax, max_p, epd, true, false, false, cfg.steam_per_water)
+        // FuelBurningComponent
+        let ins: i64 = if m.burn_eu_buf < max_p { m.burn_eu_buf } else { max_p }
+        let room_f: f64 = epd.to_f64() * (tmax - m.temp)
+        let room_eu: i64 = if room_f <= 0.0f64 { 0i64 } else { room_f.to_i64() + 1i64 }
+        let take_eu: i64 = if ins < room_eu { ins } else { room_eu }
+        if take_eu > 0i64 {
+            m.burn_eu_buf -= take_eu
+            let nt: f64 = m.temp + take_eu.to_f64() / epd.to_f64()
+            m.temp = if nt > tmax { tmax } else { nt }
+        } else if m.burn_eu_buf == 0i64 && m.temp > 0.0f64 {
+            m.temp = if m.temp > 1.0f64 { m.temp - 1.0f64 } else { 0.0f64 }
+        }
+        if m.burn_eu_buf < max_p && m.items.len() >= 1u64 && !m.items[0u64].stack.is_empty() {
+            let st: MiStack = m.items[0u64].stack
+            let ft: u32 = cat_fuel_ticks(cat, st.item_hash)
+            if ft > 0u32 && st.item_hash != cat.h_lava_bucket {
+                let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK
+                m.burn_eu_buf += tot
+                m.burn_item_total = tot
+                m.items[0u64].stack = MiStack.new(st.item_hash, st.meta_id, st.count - 1u32)
+            } else if st.item_hash == cat.h_lava_bucket && st.count == 1u32 {
+                let tot: i64 = 20000i64 * EU_PER_BURN_TICK
+                m.burn_eu_buf += tot
+                m.burn_item_total = tot
+                m.items[0u64].stack = MiStack.new(cat.h_bucket, 0u32, 1u32)
+            }
+        }
+        let prev: bool = m.active
+        m.active = m.burn_eu_buf > 0i64
+        return m.active || prev != m.active || m.temp > 0.0f64
+    }
+
+    if d.kind == MK_WATER_PUMP {
+        let is_elec: bool = d.tier == 2u8
+        let out_idx: u64 = m.fluids.len() - 1u64
+        let room: i64 = m.fluids[out_idx].capacity - m.fluids[out_idx].amount
+        if !enabled || room < 125i64 {
+            let prev: bool = m.active
+            m.active = false
+            return prev
+        }
+        let got: i64 = sb_consume_eu(cat, mut m, !is_elec, 1i64, false)
+        m.active = got > 0i64
+        if got > 0i64 {
+            m.aux_ticks += 1u32
+            if m.aux_ticks >= WATER_PUMP_TICKS {
+                m.aux_ticks = 0u32
+                let add: i64 = d.max_eu * m.water_sources.to_i64() * 125i64
+                if add > 0i64 {
+                    let _ = slot_insert_fluid(mut m.fluids[out_idx], cat.h_water, add, false)
+                }
+            }
+        }
+        return m.active
+    }
+
+    if d.kind == MK_STEAM_TURBINE || d.kind == MK_DIESEL_GEN {
+        let cap: i64 = d.eu_cap
+        let prev: bool = m.active
+        m.last_eu_prod = 0i64
+        if enabled && m.eu < cap && m.fluids.len() >= 1u64 {
+            let want: i64 = if d.max_eu < cap - m.eu { d.max_eu } else { cap - m.eu }
+            if d.kind == MK_STEAM_TURBINE {
+                let (_h, g) = slot_extract_fluid(mut m.fluids[0u64], cat.h_steam, want, false)
+                m.eu += g
+                m.last_eu_prod = g
+            } else {
+                // Diesel generator burns fluid fuel at 2x or exact eu_per_mb (upstream FluidItemConsumerComponent.ofFluidFuels(max, 2)).
+                if m.burn_eu_buf < want && m.fluids[0u64].amount > 0i64 {
+                    let epm: i64 = cat_fluid_fuel_eu(cat, m.fluids[0u64].fluid_hash)
+                    if epm > 0i64 {
+                        let need_mb: i64 = (want - m.burn_eu_buf + epm - 1i64) / epm
+                        let (_h, g) = slot_extract_fluid(mut m.fluids[0u64], m.fluids[0u64].fluid_hash, need_mb, false)
+                        m.burn_eu_buf += g * epm
+                    }
+                }
+                let take: i64 = if want < m.burn_eu_buf { want } else { m.burn_eu_buf }
+                m.burn_eu_buf -= take
+                m.eu += take
+                m.last_eu_prod = take
+            }
+        }
+        m.active = m.last_eu_prod > 0i64
+        return m.active || prev != m.active
+    }
+
+    if d.kind == MK_REPLICATOR {
+        let prev: bool = m.active
+        if !enabled || m.items.len() < 2u64 || m.fluids.len() < 1u64 {
+            m.active = false
+            return prev
+        }
+        let inp: MiStack = m.items[0u64].stack
+        let can: bool = !inp.is_empty()
+            && inp.meta_id == 0u32
+            && !rb_tag_has(rb, cat.tag_repl_blacklist, inp.item_hash)
+            && m.fluids[0u64].fluid_hash == cat.h_uu_matter
+            && m.fluids[0u64].amount >= REPLICATOR_UU_MB
+            && slot_insert_item(mut m.items[1u64], inp.item_hash, 0u32, 1u32, cat_max_stack(cat, inp.item_hash), true) == 1u32
+        if can {
+            m.aux_ticks += 1u32
+            m.active = true
+            if m.aux_ticks >= REPLICATOR_TICKS {
+                m.aux_ticks = 0u32
+                let _ = slot_extract_fluid(mut m.fluids[0u64], cat.h_uu_matter, REPLICATOR_UU_MB, false)
+                let _ = slot_insert_item(mut m.items[1u64], inp.item_hash, 0u32, 1u32, cat_max_stack(cat, inp.item_hash), false)
+            }
+            return true
+        }
+        m.aux_ticks = 0u32
+        m.active = false
+        return prev
+    }
+
+    false
+}
+
+/// Collects machine indices of `w.machines[ci]`'s matched hatches (up to 128).
+@budget(max_heap_allocs: 0)
+priv fn mb_collect_hatches(w: MiWorld, ci: u64, mut out: [u32; 128]) -> u64 {
+    let n: u64 = 0u64
+    let i: u64 = 0u64
+    while i < w.machines[ci].hatches.len() && n < 128u64 {
+        if world_find_machine(w, w.machines[ci].hatches[i]) is .Some(hi) {
+            out[n] = hi.to_u32()
+            n += 1u64
+        }
+        i += 1u64
+    }
+    n
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_consume_eu(cat: MiCatalog, mut w: MiWorld, hidx: [u32; 128], hn: u64, is_steam: bool, max_eu: i64, simulate: bool) -> i64 {
+    if max_eu <= 0i64 { return 0i64 }
+    let rem: i64 = max_eu
+    let i: u64 = 0u64
+    while i < hn && rem > 0i64 {
+        let hi: u64 = hidx[i].to_u64()
+        let hk: u8 = cat.machines[w.machines[hi].def_idx.to_u64()].kind
+        if is_steam && hk == MK_FLUID_IN_HATCH {
+            let s: u64 = 0u64
+            while s < w.machines[hi].fluids.len() && rem > 0i64 {
+                if w.machines[hi].fluids[s].fluid_hash == cat.h_steam && w.machines[hi].fluids[s].amount > 0i64 {
+                    let (_h, g) = slot_extract_fluid(mut w.machines[hi].fluids[s], cat.h_steam, rem, simulate)
+                    rem -= g
+                }
+                s += 1u64
+            }
+        } else if !is_steam && hk == MK_ENERGY_IN_HATCH {
+            let avail: i64 = w.machines[hi].eu
+            let take: i64 = if rem < avail { rem } else { avail }
+            if !simulate { w.machines[hi].eu -= take }
+            rem -= take
+        }
+        i += 1u64
+    }
+    max_eu - rem
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_take_inputs(cat: MiCatalog, rb: RecipeBook, mut w: MiWorld, hidx: [u32; 128], hn: u64, r: MachineRecipe, one_fluid_per_slot: bool, simulate: bool, mut rng: prim.SplitMix64) -> bool {
+    // Track per-hatch fluid slot usage for Fusion Reactor `oneFluidInputPerStack`.
+    let used_fh: [bool; 128] = [false; 128]
+    let k: u64 = 0u64
+    while k < r.ii_len.to_u64() {
+        let e: RecEntry = rb.entries[r.ii_off.to_u64() + k]
+        let skip: bool = !simulate && e.prob_bps < 10000u16 && (rng.next_u64() % 10000u64) >= e.prob_bps.to_u64()
+        if !skip {
+            let rem: u32 = e.amount.to_u32()
+            let i: u64 = 0u64
+            while i < hn && rem > 0u32 {
+                let hi: u64 = hidx[i].to_u64()
+                if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_ITEM_IN_HATCH {
+                    let s: u64 = 0u64
+                    while s < w.machines[hi].items.len() && rem > 0u32 {
+                        let st: MiStack = w.machines[hi].items[s].stack
+                        if !st.is_empty() && rb_entry_matches(rb, e, st.item_hash) {
+                            let take: u32 = if rem < st.count { rem } else { st.count }
+                            rem -= take
+                            if !simulate {
+                                w.machines[hi].items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - take)
+                            }
+                        }
+                        s += 1u64
+                    }
+                }
+                i += 1u64
+            }
+            if rem > 0u32 { return false }
+        }
+        k += 1u64
+    }
+    k = 0u64
+    while k < r.fi_len.to_u64() {
+        let e: RecEntry = rb.entries[r.fi_off.to_u64() + k]
+        let skip: bool = !simulate && e.prob_bps < 10000u16 && (rng.next_u64() % 10000u64) >= e.prob_bps.to_u64()
+        if !skip {
+            let rem: i64 = e.amount
+            let i: u64 = 0u64
+            while i < hn && rem > 0i64 {
+                if !(one_fluid_per_slot && used_fh[i]) {
+                    let hi: u64 = hidx[i].to_u64()
+                    if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_FLUID_IN_HATCH && w.machines[hi].fluids.len() >= 1u64 {
+                        let fl: CfgFluidSlot = w.machines[hi].fluids[0u64]
+                        if fl.amount > 0i64 && rb_entry_matches(rb, e, fl.fluid_hash) {
+                            let take: i64 = if rem < fl.amount { rem } else { fl.amount }
+                            if !one_fluid_per_slot || take == rem {
+                                rem -= take
+                                used_fh[i] = true
+                                if !simulate {
+                                    let _ = slot_extract_fluid(mut w.machines[hi].fluids[0u64], fl.fluid_hash, take, false)
+                                }
+                            }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if rem > 0i64 { return false }
+        }
+        k += 1u64
+    }
+    true
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mb_put_outputs(cat: MiCatalog, rb: RecipeBook, mut w: MiWorld, hidx: [u32; 128], hn: u64, r: MachineRecipe, max_fo: u8, simulate: bool, mut rng: prim.SplitMix64) -> bool {
+    let k: u64 = 0u64
+    while k < r.io_len.to_u64() {
+        let e: RecEntry = rb.entries[r.io_off.to_u64() + k]
+        let ms: u32 = cat_max_stack(cat, e.hash)
+        let do_it: bool = simulate || e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
+        if do_it {
+            let rem: u32 = e.amount.to_u32()
+            let i: u64 = 0u64
+            while i < hn && rem > 0u32 {
+                let hi: u64 = hidx[i].to_u64()
+                if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_ITEM_OUT_HATCH {
+                    rem -= mach_insert_output_item(mut w.machines[hi], e.hash, 0u32, rem, ms, simulate)
+                }
+                i += 1u64
+            }
+            if simulate && rem > 0u32 { return false }
+        }
+        k += 1u64
+    }
+    let fo_lim: u64 = if r.fo_len < max_fo { r.fo_len.to_u64() } else { max_fo.to_u64() }
+    let used_fo: [bool; 128] = [false; 128]
+    k = 0u64
+    while k < fo_lim {
+        let e: RecEntry = rb.entries[r.fo_off.to_u64() + k]
+        let do_it: bool = simulate || e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
+        if do_it {
+            let rem: i64 = e.amount
+            let i: u64 = 0u64
+            while i < hn && rem > 0i64 {
+                if !(simulate && used_fo[i]) {
+                    let hi: u64 = hidx[i].to_u64()
+                    if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_FLUID_OUT_HATCH {
+                        let got: i64 = mach_insert_output_fluid(mut w.machines[hi], e.hash, rem, simulate)
+                        if got > 0i64 {
+                            rem -= got
+                            if simulate { used_fo[i] = true }
+                        }
+                    }
+                }
+                i += 1u64
+            }
+            if simulate && rem > 0i64 { return false }
+        }
+        k += 1u64
+    }
+    true
+}
+
+/// Ticks one multiblock controller at `w.machines[ci]` (zero-alloc).
+@budget(max_heap_allocs: 0)
+pub fn tick_multiblock(cat: MiCatalog, rb: RecipeBook, cfg: MiConfig, mut w: MiWorld, ci: u64, mut rng: prim.SplitMix64) -> bool {
+    let def_idx: u64 = w.machines[ci].def_idx.to_u64()
+    let kind: u8 = cat.machines[def_idx].kind
+    if !w.machines[ci].shape_valid {
+        let prev: bool = w.machines[ci].active
+        w.machines[ci].active = false
+        if w.machines[ci].eff_ticks > 0i32 { w.machines[ci].eff_ticks -= 1i32 }
+        return prev
+    }
+    let hidx: [u32; 128] = [0u32; 128]
+    let hn: u64 = mb_collect_hatches(w, ci, mut hidx)
+    let enabled: bool = mach_rs_allowed(w.machines[ci])
+
+    if kind == MK_MB_STEAM_CRAFTER || kind == MK_MB_ELEC_CRAFTER || kind == MK_MB_EBF || kind == MK_MB_DIST_TOWER || kind == MK_MB_FUSION {
+        let is_steam: bool = kind == MK_MB_STEAM_CRAFTER
+        if is_steam && w.machines[ci].oc_ticks > 0u32 { w.machines[ci].oc_ticks -= 1u32 }
+        if w.machines[ci].finished_recipe {
+            w.machines[ci].finished_recipe = false
+            if w.machines[ci].eff_ticks == 0i32 && w.machines[ci].used_eu == 0i64 { w.machines[ci].active_recipe = -1i32 }
+        }
+        let d_base: i64 = cat.machines[def_idx].base_eu
+        let d_max: i64 = cat.machines[def_idx].max_eu
+        let base_eu: i64 = if is_steam && w.machines[ci].oc_ticks > 0u32 { d_base * 2i64 } else { d_base }
+        let max_eu: i64 = mach_max_recipe_eu(cat, w.machines[ci])
+        let ban_eu: i64 = if is_steam { d_max } else if kind == MK_MB_EBF { ebf_coil_max_eu(w.machines[ci].shape_idx) } else { max_eu }
+        let max_fo: u8 = if kind == MK_MB_DIST_TOWER { w.machines[ci].shape_idx + 1u8 } else { 64u8 }
+        let one_f: bool = kind == MK_MB_FUSION
+        let rt: u8 = cat.machines[def_idx].rec_type
+        let started: bool = false
+
+        if w.machines[ci].used_eu == 0i64 && enabled && mb_consume_eu(cat, mut w, hidx, hn, is_steam, 1i64, true) == 1i64 {
+            let cur_r: i32 = w.machines[ci].active_recipe
+            if cur_r >= 0i32 && cur_r.to_u64() < rb.recipes.len() {
+                let ar: MachineRecipe = rb.recipes[cur_r.to_u64()]
+                if ar.eu <= ban_eu && mb_take_inputs(cat, rb, mut w, hidx, hn, ar, one_f, true, mut rng) && mb_put_outputs(cat, rb, mut w, hidx, hn, ar, max_fo, true, mut rng) {
+                    let _ = mb_take_inputs(cat, rb, mut w, hidx, hn, ar, one_f, false, mut rng)
+                    let tot: i64 = recipe_total_eu(ar)
+                    w.machines[ci].recipe_eu_total = tot
+                    w.machines[ci].max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, tot)
+                    started = true
+                }
+            } else if rt.to_u64() < RT_COUNT {
+                let off: u64 = rb.type_off[rt.to_u64()].to_u64()
+                let end: u64 = off + rb.type_len[rt.to_u64()].to_u64()
+                let found: i32 = -1i32
+                let multi: bool = false
+                let ri: u64 = off
+                while ri < end {
+                    let cr: MachineRecipe = rb.recipes[ri]
+                    if cr.eu <= ban_eu && mb_take_inputs(cat, rb, mut w, hidx, hn, cr, one_f, true, mut rng) && mb_put_outputs(cat, rb, mut w, hidx, hn, cr, max_fo, true, mut rng) {
+                        if found < 0i32 { found = ri.to_i32() } else { multi = true; break }
+                    }
+                    ri += 1u64
+                }
+                if multi && !w.machines[ci].matches_multiple { w.machines[ci].pending_overlap_adv = true }
+                w.machines[ci].matches_multiple = multi
+                if found >= 0i32 {
+                    let ar: MachineRecipe = rb.recipes[found.to_u64()]
+                    let _ = mb_take_inputs(cat, rb, mut w, hidx, hn, ar, one_f, false, mut rng)
+                    let tot: i64 = recipe_total_eu(ar)
+                    w.machines[ci].active_recipe = found
+                    w.machines[ci].recipe_eu_total = tot
+                    w.machines[ci].max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, tot)
+                    w.machines[ci].eff_ticks = 0i32
+                    started = true
+                }
+            }
+        }
+
+        let eu_used: i64 = 0i64
+        let is_act: bool = false
+        let cur_r: i32 = w.machines[ci].active_recipe
+        if cur_r >= 0i32 && cur_r.to_u64() < rb.recipes.len() {
+            let ar: MachineRecipe = rb.recipes[cur_r.to_u64()]
+            let tot: i64 = w.machines[ci].recipe_eu_total
+            w.machines[ci].max_eff_ticks = crafter_max_eff_ticks(base_eu, max_eu, ar.eu, tot)
+            if w.machines[ci].eff_ticks > w.machines[ci].max_eff_ticks { w.machines[ci].eff_ticks = w.machines[ci].max_eff_ticks }
+            if (w.machines[ci].used_eu > 0i64 || started) && enabled {
+                let rme: i64 = crafter_recipe_max_eu(base_eu, max_eu, ar.eu, tot, w.machines[ci].eff_ticks)
+                w.machines[ci].recipe_max_eu = rme
+                let rem: i64 = tot - w.machines[ci].used_eu
+                let want: i64 = if rme < rem { rme } else { rem }
+                eu_used = mb_consume_eu(cat, mut w, hidx, hn, is_steam, want, false)
+                is_act = eu_used > 0i64
+                w.machines[ci].used_eu += eu_used
+                if w.machines[ci].used_eu >= tot {
+                    let _ = mb_put_outputs(cat, rb, mut w, hidx, hn, ar, max_fo, false, mut rng)
+                    w.machines[ci].used_eu = 0i64
+                    w.machines[ci].finished_recipe = true
+                }
+            } else if w.machines[ci].has_overdrive && !is_steam && enabled {
+                eu_used = mb_consume_eu(cat, mut w, hidx, hn, false, w.machines[ci].recipe_max_eu, false)
+                is_act = eu_used > 0i64
+            }
+        }
+        if w.machines[ci].finished_recipe {
+            if w.machines[ci].eff_ticks < w.machines[ci].max_eff_ticks { w.machines[ci].eff_ticks += 1i32 }
+        } else if eu_used < w.machines[ci].recipe_max_eu && w.machines[ci].eff_ticks > 0i32 {
+            w.machines[ci].eff_ticks -= 1i32
+        }
+        if !w.machines[ci].finished_recipe && w.machines[ci].eff_ticks == 0i32 && w.machines[ci].used_eu == 0i64 {
+            w.machines[ci].active_recipe = -1i32
+            w.machines[ci].recipe_max_eu = 0i64
+        }
+        let prev: bool = w.machines[ci].active
+        w.machines[ci].active = is_act
+        return is_act || prev != is_act || w.machines[ci].finished_recipe
+    }
+
+    if kind == MK_MB_BOILER {
+        let max_p: i64 = cat.machines[def_idx].max_eu
+        let hp: bool = (cat.machines[def_idx].flags & MF_HIGH_PRESSURE) != 0u32
+        let epd: i64 = if max_p / 32i64 < 1i64 { 1i64 } else { max_p / 32i64 }
+        let tmax: f64 = 2500.0f64
+        let water_h: u64 = if hp { cat.h_hp_water } else { cat.h_water }
+        let steam_h: u64 = if hp { cat.h_hp_steam } else { cat.h_steam }
+        let epm: i64 = if hp { 8i64 } else { 1i64 }
+        let eu_prod: f64 = 0.0f64
+        if enabled && w.machines[ci].temp > 100.0f64 {
+            let ratio: f64 = (w.machines[ci].temp - 100.0f64) / (tmax - 100.0f64)
+            let pmax: i64 = (ratio * max_p.to_f64() / epm.to_f64()).to_i64()
+            let w2s: i64 = if cfg.steam_per_water < 1i32 { 16i64 } else { cfg.steam_per_water.to_i64() }
+            if pmax > 0i64 {
+                if pmax > w.machines[ci].steam_buf[0u64] {
+                    let need_w: i64 = (pmax - w.machines[ci].steam_buf[0u64] + w2s - 1i64) / w2s
+                    let got_w: i64 = 0i64
+                    let i: u64 = 0u64
+                    while i < hn && got_w < need_w {
+                        let hi: u64 = hidx[i].to_u64()
+                        if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_FLUID_IN_HATCH && w.machines[hi].fluids.len() >= 1u64 {
+                            let (_h, g) = slot_extract_fluid(mut w.machines[hi].fluids[0u64], water_h, need_w - got_w, false)
+                            got_w += g
+                        }
+                        i += 1u64
+                    }
+                    w.machines[ci].steam_buf[0u64] += got_w * w2s
+                }
+                let avail: i64 = if pmax < w.machines[ci].steam_buf[0u64] { pmax } else { w.machines[ci].steam_buf[0u64] }
+                let rem: i64 = avail
+                let i: u64 = 0u64
+                while i < hn && rem > 0i64 {
+                    let hi: u64 = hidx[i].to_u64()
+                    if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_FLUID_OUT_HATCH {
+                        rem -= mach_insert_output_fluid(mut w.machines[hi], steam_h, rem, false)
+                    }
+                    i += 1u64
+                }
+                let made: i64 = avail - rem
+                w.machines[ci].steam_buf[0u64] -= made
+                eu_prod = (made * epm).to_f64()
+                w.machines[ci].temp -= eu_prod / epd.to_f64()
+            }
+        }
+        let loss: f64 = 0.8f64 * (max_p.to_f64() - eu_prod) / epd.to_f64()
+        if loss > 0.0f64 { w.machines[ci].temp -= loss }
+        if w.machines[ci].temp < 0.0f64 { w.machines[ci].temp = 0.0f64 }
+        // Fuel burn (2x efficiency multiplier per upstream SteamBoilerMultiblockBlockEntity).
+        let ins: i64 = if w.machines[ci].burn_eu_buf < max_p { w.machines[ci].burn_eu_buf } else { max_p }
+        let room_f: f64 = epd.to_f64() * (tmax - w.machines[ci].temp)
+        let room_eu: i64 = if room_f <= 0.0f64 { 0i64 } else { room_f.to_i64() + 1i64 }
+        let take_eu: i64 = if ins < room_eu { ins } else { room_eu }
+        if take_eu > 0i64 {
+            w.machines[ci].burn_eu_buf -= take_eu
+            let nt: f64 = w.machines[ci].temp + take_eu.to_f64() / epd.to_f64()
+            w.machines[ci].temp = if nt > tmax { tmax } else { nt }
+        }
+        if enabled && w.machines[ci].burn_eu_buf < max_p {
+            let i: u64 = 0u64
+            while i < hn && w.machines[ci].burn_eu_buf < max_p {
+                let hi: u64 = hidx[i].to_u64()
+                let hk: u8 = cat.machines[w.machines[hi].def_idx.to_u64()].kind
+                if hk == MK_ITEM_IN_HATCH {
+                    let s: u64 = 0u64
+                    while s < w.machines[hi].items.len() && w.machines[ci].burn_eu_buf < max_p {
+                        let st: MiStack = w.machines[hi].items[s].stack
+                        let ft: u32 = cat_fuel_ticks(cat, st.item_hash)
+                        if ft > 0u32 && st.item_hash != cat.h_lava_bucket {
+                            let tot: i64 = ft.to_i64() * EU_PER_BURN_TICK * 2i64
+                            w.machines[ci].burn_eu_buf += tot
+                            w.machines[ci].burn_item_total = tot
+                            w.machines[hi].items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - 1u32)
+                        }
+                        s += 1u64
+                    }
+                } else if hk == MK_FLUID_IN_HATCH && w.machines[hi].fluids.len() >= 1u64 {
+                    let fl: CfgFluidSlot = w.machines[hi].fluids[0u64]
+                    let fe: i64 = cat_fluid_fuel_eu(cat, fl.fluid_hash)
+                    if fe > 0i64 && fl.amount > 0i64 {
+                        let need_mb: i64 = (max_p * 100i64 - w.machines[ci].burn_eu_buf) / fe
+                        if need_mb > 0i64 {
+                            let (_h, g) = slot_extract_fluid(mut w.machines[hi].fluids[0u64], fl.fluid_hash, need_mb, false)
+                            w.machines[ci].burn_eu_buf += g * fe
+                            w.machines[ci].burn_item_total = 0i64
+                        }
+                    }
+                }
+                i += 1u64
+            }
+        }
+        w.machines[ci].active = w.machines[ci].burn_eu_buf > 0i64
+        return w.machines[ci].active || eu_prod > 0.0f64
+    }
+
+    if kind == MK_MB_GEN_DIESEL || kind == MK_MB_GEN_STEAM || kind == MK_MB_GEN_PLASMA {
+        let max_p: i64 = cat.machines[def_idx].max_eu
+        let room: i64 = 0i64
+        let i: u64 = 0u64
+        while i < hn {
+            let hi: u64 = hidx[i].to_u64()
+            if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_ENERGY_OUT_HATCH {
+                let cap: i64 = cat.machines[w.machines[hi].def_idx.to_u64()].eu_cap
+                if cap > w.machines[hi].eu { room += cap - w.machines[hi].eu }
+            }
+            i += 1u64
+        }
+        let want: i64 = if !enabled { 0i64 } else if max_p < room { max_p } else { room }
+        if want > w.machines[ci].burn_eu_buf {
+            i = 0u64
+            while i < hn && w.machines[ci].burn_eu_buf < want {
+                let hi: u64 = hidx[i].to_u64()
+                if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_FLUID_IN_HATCH && w.machines[hi].fluids.len() >= 1u64 {
+                    let fl: CfgFluidSlot = w.machines[hi].fluids[0u64]
+                    let epm: i64 = if kind == MK_MB_GEN_DIESEL {
+                        cat_fluid_fuel_eu(cat, fl.fluid_hash)
+                    } else if kind == MK_MB_GEN_PLASMA {
+                        if fl.fluid_hash == cat.h_helium_plasma { 100_000i64 } else { 0i64 }
+                    } else {
+                        if fl.fluid_hash == cat.h_steam || fl.fluid_hash == cat.h_heavy_water_steam { 1i64 }
+                        else if fl.fluid_hash == cat.h_hp_steam || fl.fluid_hash == cat.h_hp_heavy_water_steam { 8i64 }
+                        else { 0i64 }
+                    }
+                    if epm > 0i64 && fl.amount > 0i64 {
+                        let need_mb: i64 = (want - w.machines[ci].burn_eu_buf + epm - 1i64) / epm
+                        let (_h, g) = slot_extract_fluid(mut w.machines[hi].fluids[0u64], fl.fluid_hash, need_mb, false)
+                        w.machines[ci].burn_eu_buf += g * epm
+                    }
+                }
+                i += 1u64
+            }
+        }
+        let push: i64 = if want < w.machines[ci].burn_eu_buf { want } else { w.machines[ci].burn_eu_buf }
+        let rem: i64 = push
+        i = 0u64
+        while i < hn && rem > 0i64 {
+            let hi: u64 = hidx[i].to_u64()
+            if cat.machines[w.machines[hi].def_idx.to_u64()].kind == MK_ENERGY_OUT_HATCH {
+                let cap: i64 = cat.machines[w.machines[hi].def_idx.to_u64()].eu_cap
+                let r: i64 = cap - w.machines[hi].eu
+                let take: i64 = if rem < r { rem } else { r }
+                if take > 0i64 { w.machines[hi].eu += take; rem -= take }
+            }
+            i += 1u64
+        }
+        let made: i64 = push - rem
+        w.machines[ci].burn_eu_buf -= made
+        w.machines[ci].last_eu_prod = made
+        w.machines[ci].active = made > 0i64
+        return made > 0i64
+    }
+
+    if kind == MK_MB_NUCLEAR {
+        let size: u64 = nuclear_grid_size(w.machines[ci].shape_idx)
+        let sz: i32 = size.to_i32()
+        let grid: [i32; 121] = [-1i32; 121]
+        let ctrl: BlockCoord = w.machines[ci].pos
+        let f: u8 = w.machines[ci].facing
+        let i: u64 = 0u64
+        while i < hn {
+            let hi: u64 = hidx[i].to_u64()
+            let (gx, gz) = nuclear_hatch_grid_pos(ctrl, f, sz, w.machines[hi].pos)
+            if gx >= 0i32 && gx < sz && gz >= 0i32 && gz < sz {
+                grid[(gx * sz + gz).to_u64()] = hi.to_i32()
+            }
+            i += 1u64
+        }
+        let (has_f, eu_p, eu_c) = nuclear_simulate_step(cat, mut w.machines.view_of_mut(), size, grid, enabled, cfg.steam_per_water, mut rng)
+        w.machines[ci].nuc_prod_avg = w.machines[ci].nuc_prod_avg * 0.99f64 + eu_p * 0.01f64
+        w.machines[ci].nuc_eu_avg = w.machines[ci].nuc_eu_avg * 0.99f64 + eu_c * 0.01f64
+        w.machines[ci].last_eu_prod = eu_p.to_i64()
+        w.machines[ci].active = has_f && enabled
+        return w.machines[ci].active || eu_p > 0.0f64
+    }
+
+    if kind == MK_MB_LARGE_TANK && w.machines[ci].fluids.len() >= 1u64 {
+        let cap: i64 = large_tank_capacity(w.machines[ci].shape_idx)
+        w.machines[ci].fluids[0u64].capacity = cap
+        if w.machines[ci].fluids[0u64].amount > cap {
+            w.machines[ci].fluids[0u64].amount = cap
+        }
+    }
+
+    false
+}
+
+/// Inserts an item into a neighbor MI block at `pos` (machine, barrel, or trash can).
+@budget(max_heap_allocs: 0)
+pub fn world_insert_item_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, ih: u64, meta: u32, amt: u32, simulate: bool) -> u32 {
+    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    let ms: u32 = cat_max_stack(cat, ih)
+    if world_find_machine(w, pos) is .Some(mi) {
+        return mach_insert_item(mut w.machines[mi], ih, meta, amt, ms, simulate)
+    }
+    if world_find_storage(w, pos) is .Some(si) {
+        if !cat.storages[w.storages[si].spec_idx.to_u64()].is_tank {
+            return storage_insert(cat, mut w.storages[si], ih, meta, amt.to_i64(), ms, simulate).to_u32()
+        }
+    }
+    if world_find_special(w, pos) is .Some(spi) {
+        if w.specials[spi].kind == 0u8 { return amt } // trash_can voids items
+    }
+    0u32
+}
+
+/// Extracts an item from a neighbor MI block at `pos` (machine or barrel).
+@budget(max_heap_allocs: 0)
+pub fn world_extract_item_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, ih: u64, meta: u32, max_amt: u32, simulate: bool) -> MiStack {
+    if max_amt == 0u32 { return MiStack.empty() }
+    if world_find_machine(w, pos) is .Some(mi) {
+        return mach_extract_item(mut w.machines[mi], ih, meta, max_amt, simulate)
+    }
+    if world_find_storage(w, pos) is .Some(si) {
+        if !cat.storages[w.storages[si].spec_idx.to_u64()].is_tank {
+            let (rh, rm, g) = storage_extract(cat, mut w.storages[si], ih, meta, max_amt.to_i64(), simulate)
+            return MiStack.new(rh, rm, g.to_u32())
+        }
+    }
+    MiStack.empty()
+}
+
+/// Inserts fluid into a neighbor MI block at `pos` (machine, large_tank_hatch, tank, or trash can).
+@budget(max_heap_allocs: 0)
+pub fn world_insert_fluid_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, fh: u64, amt: i64, simulate: bool) -> i64 {
+    if fh == 0u64 || amt <= 0i64 { return 0i64 }
+    if world_find_machine(w, pos) is .Some(mi) {
+        let k: u8 = cat.machines[w.machines[mi].def_idx.to_u64()].kind
+        if k == MK_LARGE_TANK_HATCH && w.machines[mi].has_ctrl {
+            let cp: BlockCoord = w.machines[mi].ctrl_pos
+            if world_find_machine(w, cp) is .Some(ci) {
+                return mach_insert_fluid(mut w.machines[ci], fh, amt, simulate)
+            }
+            return 0i64
+        }
+        return mach_insert_fluid(mut w.machines[mi], fh, amt, simulate)
+    }
+    if world_find_storage(w, pos) is .Some(si) {
+        if cat.storages[w.storages[si].spec_idx.to_u64()].is_tank {
+            return storage_insert(cat, mut w.storages[si], fh, 0u32, amt, 1u32, simulate)
+        }
+    }
+    if world_find_special(w, pos) is .Some(spi) {
+        if w.specials[spi].kind == 0u8 { return amt }
+    }
+    0i64
+}
+
+/// Extracts fluid from a neighbor MI block at `pos`.
+@budget(max_heap_allocs: 0)
+pub fn world_extract_fluid_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, fh: u64, amt: i64, simulate: bool) -> (u64, i64) {
+    if amt <= 0i64 { return (0u64, 0i64) }
+    if world_find_machine(w, pos) is .Some(mi) {
+        let k: u8 = cat.machines[w.machines[mi].def_idx.to_u64()].kind
+        if k == MK_LARGE_TANK_HATCH && w.machines[mi].has_ctrl {
+            let cp: BlockCoord = w.machines[mi].ctrl_pos
+            if world_find_machine(w, cp) is .Some(ci) {
+                return mach_extract_fluid(mut w.machines[ci], fh, amt, simulate)
+            }
+            return (0u64, 0i64)
+        }
+        return mach_extract_fluid(mut w.machines[mi], fh, amt, simulate)
+    }
+    if world_find_storage(w, pos) is .Some(si) {
+        if cat.storages[w.storages[si].spec_idx.to_u64()].is_tank {
+            let (rh, _rm, g) = storage_extract(cat, mut w.storages[si], fh, 0u32, amt, simulate)
+            return (rh, g)
+        }
+    }
+    (0u64, 0i64)
+}
+
+/// Inserts EU into an MI block at `pos` on `face` (strict `cable_tier` match).
+@budget(max_heap_allocs: 0)
+pub fn world_insert_eu_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, face: u8, tier: u8, amt: i64, simulate: bool) -> i64 {
+    if amt <= 0i64 { return 0i64 }
+    if world_find_machine(w, pos) is .Some(mi) {
+        let (can_in, _co) = mach_energy_io(cat, w.machines[mi], face, tier)
+        if !can_in { return 0i64 }
+        let cap: i64 = mach_eu_cap(cat, w.machines[mi])
+        let room: i64 = cap - w.machines[mi].eu
+        if room <= 0i64 { return 0i64 }
+        let take: i64 = if amt < room { amt } else { room }
+        if !simulate { w.machines[mi].eu += take }
+        return take
+    }
+    if world_find_special(w, pos) is .Some(spi) {
+        if w.specials[spi].kind == 0u8 { return amt } // trash_can voids energy
+    }
+    0i64
+}
+
+/// Extracts EU from an MI block at `pos` on `face` (strict `cable_tier` match; `creative_storage_unit` serves all tiers).
+@budget(max_heap_allocs: 0)
+pub fn world_extract_eu_at(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord, face: u8, tier: u8, amt: i64, simulate: bool) -> i64 {
+    if amt <= 0i64 { return 0i64 }
+    if world_find_machine(w, pos) is .Some(mi) {
+        let (_ci, can_out) = mach_energy_io(cat, w.machines[mi], face, tier)
+        if !can_out { return 0i64 }
+        let avail: i64 = w.machines[mi].eu
+        let take: i64 = if amt < avail { amt } else { avail }
+        if !simulate && take > 0i64 { w.machines[mi].eu -= take }
+        return take
+    }
+    if world_find_special(w, pos) is .Some(spi) {
+        if w.specials[spi].kind == 1u8 { return amt } // creative_storage_unit
+    }
+    0i64
+}
+
+/// Runs internal machine auto-extract (items, fluids, and energy) into adjacent MI blocks.
+@budget(max_heap_allocs: 0)
+pub fn world_tick_auto_extract_internal(cat: MiCatalog, mut w: MiWorld) {
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        let pos: BlockCoord = w.machines[i].pos
+        let od: u8 = w.machines[i].output_dir
+        let nb: BlockCoord = coord_step(pos, od)
+        let def_idx: u64 = w.machines[i].def_idx.to_u64()
+        let kind: u8 = cat.machines[def_idx].kind
+        if w.machines[i].ext_items {
+            let s: u64 = 0u64
+            while s < w.machines[i].items.len() {
+                if w.machines[i].items[s].can_extract && !w.machines[i].items[s].stack.is_empty() {
+                    let st: MiStack = w.machines[i].items[s].stack
+                    let moved: u32 = world_insert_item_at(cat, mut w, nb, st.item_hash, st.meta_id, st.count, false)
+                    if moved > 0u32 {
+                        w.machines[i].items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - moved)
+                    }
+                }
+                s += 1u64
+            }
+        }
+        if w.machines[i].ext_fluids {
+            let s: u64 = 0u64
+            while s < w.machines[i].fluids.len() {
+                if w.machines[i].fluids[s].can_extract && w.machines[i].fluids[s].amount > 0i64 {
+                    let fh: u64 = w.machines[i].fluids[s].fluid_hash
+                    let fa: i64 = w.machines[i].fluids[s].amount
+                    let moved: i64 = world_insert_fluid_at(cat, mut w, nb, fh, fa, false)
+                    if moved > 0i64 {
+                        let _ = slot_extract_fluid(mut w.machines[i].fluids[s], fh, moved, false)
+                    }
+                }
+                s += 1u64
+            }
+        }
+        // Generators, storage units, and energy output hatches push EU directly out `output_dir`.
+        if (kind == MK_STEAM_TURBINE || kind == MK_DIESEL_GEN || kind == MK_STORAGE_UNIT || kind == MK_ENERGY_OUT_HATCH) && w.machines[i].eu > 0i64 {
+            let t: u8 = cat.machines[def_idx].tier
+            let max_p: i64 = tier_max_transfer(t)
+            let avail: i64 = if w.machines[i].eu < max_p { w.machines[i].eu } else { max_p }
+            let moved: i64 = world_insert_eu_at(cat, mut w, nb, dir_opp(od), t, avail, false)
+            if moved > 0i64 { w.machines[i].eu -= moved }
+        }
+        i += 1u64
+    }
+}

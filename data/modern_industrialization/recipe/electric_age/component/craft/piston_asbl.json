@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "crr",
+    "cmg"
+  ],
+  "key": {
+    "m": "modern_industrialization:motor",
+    "r": "#c:rods/steel",
+    "c": "modern_industrialization:tin_cable",
+    "p": "#c:plates/steel",
+    "g": "#c:gears/steel"
+  },
+  "result": {
+    "id": "modern_industrialization:piston"
+  }
+}

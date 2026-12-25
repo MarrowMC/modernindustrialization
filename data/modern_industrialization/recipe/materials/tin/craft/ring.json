@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bRb",
+    "R R",
+    "bRb"
+  ],
+  "key": {
+    "R": "#c:rods/tin",
+    "b": "modern_industrialization:tin_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:tin_ring",
+    "count": 2
+  }
+}

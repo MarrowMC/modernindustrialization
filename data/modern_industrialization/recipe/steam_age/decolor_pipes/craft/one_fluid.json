@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pb"
+  ],
+  "key": {
+    "p": "#modern_industrialization:fluid_pipes",
+    "b": "minecraft:water_bucket"
+  },
+  "result": {
+    "id": "modern_industrialization:fluid_pipe"
+  }
+}

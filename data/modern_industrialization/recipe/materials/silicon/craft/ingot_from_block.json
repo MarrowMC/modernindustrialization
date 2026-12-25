@@ -1,0 +1,10 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "modern_industrialization:silicon_block"
+  ],
+  "result": {
+    "id": "modern_industrialization:silicon_ingot",
+    "count": 9
+  }
+}

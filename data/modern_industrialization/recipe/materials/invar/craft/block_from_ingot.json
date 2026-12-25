@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/invar",
+    "y": "modern_industrialization:invar_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:invar_block"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "RLR",
+    "CBC",
+    "www"
+  ],
+  "key": {
+    "L": "modern_industrialization:inductor",
+    "w": "modern_industrialization:copper_wire",
+    "R": "modern_industrialization:resistor",
+    "C": "modern_industrialization:capacitor",
+    "B": "modern_industrialization:analog_circuit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:analog_circuit"
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "LAL",
+    "GCG",
+    "LPL"
+  ],
+  "key": {
+    "L": "modern_industrialization:large_motor",
+    "A": "modern_industrialization:robot_arm",
+    "G": "modern_industrialization:electronic_circuit",
+    "P": "modern_industrialization:steam_quarry",
+    "C": "modern_industrialization:advanced_machine_hull"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_quarry"
+  }
+}

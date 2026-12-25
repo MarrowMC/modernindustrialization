@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cOc",
+    "NbN",
+    "cAc"
+  ],
+  "key": {
+    "O": "modern_industrialization:or_gate",
+    "c": "modern_industrialization:electronic_circuit",
+    "N": "modern_industrialization:not_gate",
+    "A": "modern_industrialization:and_gate",
+    "b": "modern_industrialization:digital_circuit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:digital_circuit"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "CCC",
+    "QHQ",
+    "CCC"
+  ],
+  "key": {
+    "C": "modern_industrialization:fusion_chamber",
+    "H": "modern_industrialization:quantum_machine_hull",
+    "Q": "modern_industrialization:quantum_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:fusion_reactor"
+  }
+}

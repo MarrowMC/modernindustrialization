@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bRb",
+    "R R",
+    "bRb"
+  ],
+  "key": {
+    "R": "#c:rods/copper",
+    "b": "modern_industrialization:copper_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:copper_ring",
+    "count": 2
+  }
+}

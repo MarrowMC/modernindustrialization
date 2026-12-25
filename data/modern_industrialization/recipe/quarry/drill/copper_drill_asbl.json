@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "  d",
+    "gp ",
+    "fg "
+  ],
+  "key": {
+    "d": "modern_industrialization:copper_drill_head",
+    "g": "#c:gears/iron",
+    "p": "#modern_industrialization:item_pipes",
+    "f": "#modern_industrialization:fluid_pipes"
+  },
+  "result": {
+    "id": "modern_industrialization:copper_drill",
+    "count": 4
+  }
+}

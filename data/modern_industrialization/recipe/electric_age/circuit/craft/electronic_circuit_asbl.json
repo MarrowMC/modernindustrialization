@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cdc",
+    "tbt",
+    "cdc"
+  ],
+  "key": {
+    "d": "modern_industrialization:diode",
+    "c": "modern_industrialization:analog_circuit",
+    "t": "modern_industrialization:transistor",
+    "b": "modern_industrialization:electronic_circuit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:electronic_circuit"
+  }
+}

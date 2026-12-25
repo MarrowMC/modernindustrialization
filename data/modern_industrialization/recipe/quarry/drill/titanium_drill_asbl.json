@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "gpd",
+    "mCp",
+    "cmg"
+  ],
+  "key": {
+    "d": "modern_industrialization:titanium_drill_head",
+    "g": "#c:gears/iron",
+    "p": "#modern_industrialization:item_pipes",
+    "m": "modern_industrialization:large_advanced_motor",
+    "c": "modern_industrialization:annealed_copper_cable",
+    "C": "modern_industrialization:processing_unit"
+  },
+  "result": {
+    "id": "modern_industrialization:titanium_drill",
+    "count": 4
+  }
+}

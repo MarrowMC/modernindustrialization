@@ -1,0 +1,12 @@
+{
+  "model": {
+    "type": "minecraft:model",
+    "model": "modern_industrialization:item/fluid_pipe",
+    "tints": [
+      {
+        "type": "minecraft:constant",
+        "value": -2178214
+      }
+    ]
+  }
+}

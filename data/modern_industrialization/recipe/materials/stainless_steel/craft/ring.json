@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bRb",
+    "R R",
+    "bRb"
+  ],
+  "key": {
+    "R": "#c:rods/stainless_steel",
+    "b": "modern_industrialization:stainless_steel_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:stainless_steel_ring",
+    "count": 2
+  }
+}

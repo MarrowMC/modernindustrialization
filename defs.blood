@@ -1,0 +1,539 @@
+namespace modernindustrialization
+
+// Declarative `MCNT` v1 content registration for Modern Industrialization 2.5.14:
+// - 234 blocks (108 machines, 1 pipe, 8 tanks, 8 barrels, 3 special, 106 static)
+// - 829 items (233 block-items + 596 standalone: 446 plain, 72 buckets, 44 pipes, 34 special)
+// - 72 fluids (`TBL_FLUID` + `MFLX_NO_BLOCK`, linked to `*_bucket` items)
+// - 1 custom block-state property (`hull` = `0..=4` for 15 hull-swappable electric machines)
+// - 1 creative tab (`modern_industrialization:general`, icon `forge_hammer`, linked by `id_hash`)
+// - 2 keybinds (`toggle_flight` = V, `toggle_3x3` = Y)
+// - 4 `MCRT` custom advancement criterion triggers
+
+priv fn mk_blk(
+    hardness: f32,
+    blast: f32,
+    min_tier: u8,
+    tool_mask: u16,
+    layer: u8,
+    flags: u32,
+    state_bits: u16,
+    map_color: u32,
+) -> content.BlockDef {
+    content.BlockDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        hardness
+        blast_res: blast
+        light_level: 0u8
+        min_tool_tier: min_tier
+        tool_kind_mask: tool_mask
+        render_layer: layer
+        flags
+        state_bits
+        model_id: 0u32
+        loot_table_id: 0u32
+        map_color
+    }
+}
+
+priv fn mk_item(max_stack: u16, durability: u32, category: u8, rarity: u8, flags: u32) -> content.ItemDef {
+    content.ItemDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        max_stack
+        durability
+        rarity
+        category
+        attack_dmg: 0.0f32
+        attack_speed: 0.0f32
+        mining_speed: 0.0f32
+        harvest_tier: 0u8
+        enchantability: 0u16
+        armor_slot: content.ARMOR_NONE
+        armor_pts: 0.0f32
+        toughness: 0.0f32
+        knockback_res: 0.0f32
+        energy_cap: 0u64
+        nutrition: 0u16
+        saturation: 0.0f32
+        flags
+        block_id: 0u32
+        model_id: 0u32
+        tab_id: content.CREATIVE_TAB_UNASSIGNED
+    }
+}
+
+priv fn qbox(x0: u8, y0: u8, z0: u8, x1: u8, y1: u8, z1: u8) -> content.QuarterBox {
+    content.QuarterBox {
+        min_x: x0.to_i16() * 4i16
+        min_y: y0.to_i16() * 4i16
+        min_z: z0.to_i16() * 4i16
+        max_x: x1.to_i16() * 4i16
+        max_y: y1.to_i16() * 4i16
+        max_z: z1.to_i16() * 4i16
+    }
+}
+
+priv fn set_shape_all(mut b: content.ContentPackBuilder, path: str, boxes: [content.QuarterBox]) {
+    let sk: u16 = content.MSH2_STATE_DEFAULT
+    let _: bool = b.set_block_shape_msh2_channel(MI_NS, path, sk, content.MSH2_CH_OUTLINE, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MI_NS, path, sk, content.MSH2_CH_COLLISION, boxes)
+    let _: bool = b.set_block_shape_msh2_channel(MI_NS, path, sk, content.MSH2_CH_RAYCAST, boxes)
+}
+
+priv fn add_blk_item(mut b: content.ContentPackBuilder, path: str, def: content.BlockDef, snd: content.BlockSound, max_stack: u16, item_flags: u32) {
+    b.add_block(MI_NS, path, def)
+    let _: bool = b.set_block_sound(MI_NS, path, snd)
+    b.add_item_in_tab(MI_NS, path, mk_item(max_stack, 0u32, content.ITEM_BLOCK_ITEM, content.RARITY_COMMON, item_flags), MI_NS, MI_TAB_PATH)
+    let ft: u32 = mi_item_fuel_ticks(path)
+    if ft > 0u32 {
+        let ex: content.ItemExtras = content.item_extras_empty()
+        ex.fuel_burn_ticks = ft
+        let _: bool = b.set_item_extras(MI_NS, path, ex)
+    }
+}
+
+priv fn set_bar(mut b: content.ContentPackBuilder, path: str, val_key: str, max_key: str, col_key: str, def_max: u64, vis: u8, cmode: u8, rgb: u32) {
+    let bar: content.ItemBarDef = content.item_bar_empty()
+    bar.value_key = val_key.clone()
+    bar.max_key = max_key.clone()
+    bar.color_key = col_key.clone()
+    bar.default_max = def_max
+    bar.vis_mode = vis
+    bar.color_mode = cmode
+    bar.fixed_rgb = rgb & 0x00FF_FFFFu32
+    bar.flags = content.BAR_FLAG_ROUND_WIDTH
+    let _: bool = b.set_item_bar_def(MI_NS, path, bar)
+}
+
+priv fn add_armor(mut b: content.ContentPackBuilder, path: str, slot: u8, dur: u32, def_pts: f32, ench: u16, rarity: u8, asset: str, repair: str, no_reequip: bool) {
+    let d: content.ItemDef = mk_item(1u16, dur, content.ITEM_ARMOR, rarity, 0u32)
+    d.armor_slot = slot
+    d.armor_pts = def_pts
+    d.enchantability = ench
+    b.add_item_in_tab(MI_NS, path, d, MI_NS, MI_TAB_PATH)
+    let ex: content.ItemExtras = content.item_extras_empty()
+    ex.equip_asset = asset.clone()
+    ex.equip_sound = "minecraft:item.armor.equip_generic".clone()
+    if !repair.is_empty() { ex.repair_id = repair.clone() }
+    if no_reequip { ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM }
+    let _: bool = b.set_item_extras(MI_NS, path, ex)
+}
+
+priv fn add_hammer(mut b: content.ContentPackBuilder, path: str, dur: u32, ench: u16, repair: str, fireproof: bool) {
+    let fl: u32 = if fireproof { content.ITEM_FIREPROOF } else { 0u32 }
+    let d: content.ItemDef = mk_item(1u16, dur, content.ITEM_PLAIN, content.RARITY_COMMON, fl)
+    d.enchantability = ench
+    b.add_item_in_tab(MI_NS, path, d, MI_NS, MI_TAB_PATH)
+    if !repair.is_empty() {
+        let ex: content.ItemExtras = content.item_extras_empty()
+        ex.repair_id = repair.clone()
+        let _: bool = b.set_item_extras(MI_NS, path, ex)
+    }
+}
+
+priv fn add_kb(mut b: content.ContentPackBuilder, path: str, key: u16) {
+    b.add_keybind(MI_NS, path, MI_KEY_CATEGORY, content.KeybindDef {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        category_off: 0u32
+        category_len: 0u32
+        default_key: key
+        mod_mask: 0u16
+        context: content.KEYCTX_INGAME
+        key_type: 0u8
+    })
+}
+
+/// Auto-discovered `marrow fuse` registrar populating all MI `MCNT` definitions.
+pub fn register_content(mut b: content.ContentPackBuilder) {
+    // 0. Custom `hull` property (`0..=4` = LV..SV) for the 15 hull-swappable electric machines.
+    b.add_state_prop(MI_NS, "hull", "0,1,2,3,4", content.StatePropSpec {
+        id_hash: 0u64
+        name_off: 0u32
+        name_len: 0u32
+        values_off: 0u32
+        values_len: 0u32
+        kind: content.PROP_INT
+        bit_width: 3u8
+        value_count: 5u16
+        min_val: 0i16
+        default_val: 0u16
+    })
+    let hull_prop: [u64; 1] = [mi_hash("hull")]
+
+    // 1. 106 static blocks (ores, deepslate ores, storage blocks, casings, hulls, coils, explosives).
+    let solid_req: u32 = content.BLK_OPAQUE | content.BLK_TICKLESS | content.BLK_REQUIRES_TOOL
+    let ci: u64 = 0u64
+    while ci < MI_STATIC_BLOCK_DATA_CHUNKS {
+        let lines: Vec<str> = mi_static_block_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 2u64 && !p[0u64].is_empty() {
+                let id: str = p[0u64].clone()
+                let k: u64 = std.num.parse_u64(p[1u64]) ?? 0u64
+                if k == 3u64 {
+                    // industrial_tnt / nuke: plain instabreak crafting block (matches upstream MIBlock.blockExplosive)
+                    add_blk_item(mut b, id, mk_blk(0.0f32, 0.0f32, 0u8, 0u16, content.RENDER_SOLID, content.BLK_OPAQUE | content.BLK_TICKLESS, 0u16, 0xFF0000FFu32), .Grass, 64u16, 0u32)
+                    let bx: content.BlockExtras = content.block_extras_default()
+                    bx.flags = content.MBLX_IGNITED_BY_LAVA
+                    let _: bool = b.set_block_extras(MI_NS, id, bx)
+                } else if k == 2u64 {
+                    add_blk_item(mut b, id, mk_blk(4.5f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x646464FFu32), .Stone, 64u16, 0u32)
+                } else if k == 1u64 {
+                    add_blk_item(mut b, id, mk_blk(3.0f32, 3.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x707070FFu32), .Stone, 64u16, 0u32)
+                } else if k == 6u64 {
+                    add_blk_item(mut b, id, mk_blk(4.0f32, 6000.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req | content.BLK_NO_REDSTONE_CONDUCT, 0u16, 0x80C0C8FFu32), .Metal, 64u16, 0u32)
+                } else if k == 4u64 {
+                    add_blk_item(mut b, id, mk_blk(4.0f32, 6000.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x585858FFu32), .Metal, 64u16, 0u32)
+                } else if k == 5u64 {
+                    add_blk_item(mut b, id, mk_blk(4.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req | content.BLK_NO_REDSTONE_CONDUCT, 0u16, 0xA0A0A0FFu32), .Metal, 64u16, 0u32)
+                } else {
+                    add_blk_item(mut b, id, mk_blk(4.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID, solid_req, 0u16, 0x909090FFu32), .Metal, 64u16, 0u32)
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // 2. 3 special functional blocks: forge_hammer, trash_can, creative_storage_unit.
+    add_blk_item(
+        mut b, "forge_hammer",
+        mk_blk(6.0f32, 1200.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT,
+            content.BLK_REQUIRES_TOOL | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT,
+            0u16, 0x4A4A4AFFu32),
+        .Anvil, 64u16, 0u32,
+    )
+    // Exact upstream ForgeHammerBlock 4-tier anvil VoxelShape (heights 4,1,5,5; widths 14,10,8,14).
+    let fh_boxes: [content.QuarterBox; 4] = [
+        qbox(1u8, 0u8, 1u8, 15u8, 4u8, 15u8),
+        qbox(3u8, 4u8, 3u8, 13u8, 5u8, 13u8),
+        qbox(4u8, 5u8, 4u8, 12u8, 10u8, 12u8),
+        qbox(1u8, 10u8, 1u8, 15u8, 15u8, 15u8),
+    ]
+    set_shape_all(mut b, "forge_hammer", fh_boxes)
+
+    add_blk_item(
+        mut b, "trash_can",
+        mk_blk(4.0f32, 6.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID,
+            content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_NO_REDSTONE_CONDUCT,
+            0u16, 0x707070FFu32),
+        .Metal, 64u16, 0u32,
+    )
+    add_blk_item(
+        mut b, "creative_storage_unit",
+        mk_blk(4.0f32, 6000.0f32, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID,
+            content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_NO_REDSTONE_CONDUCT,
+            0u16, 0xAA44CCFFu32),
+        .Metal, 64u16, 0u32,
+    )
+
+    // 3. 1 multi-pipe block (no block-item; placed by the 44 pipe/cable items).
+    b.add_block(
+        MI_NS, "pipe",
+        mk_blk(2.0f32, 6.0f32, 0u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT,
+            content.BLK_WATERLOGGABLE | content.BLK_SUB_BOX_SHAPE | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT,
+            content.STATE_WATERLOGGED, 0x808080FFu32),
+    )
+    let _: bool = b.set_block_sound(MI_NS, "pipe", .Metal)
+    // Enclosing 3-slot pipe bundle box (4..12 px); exact per-position 21-AABB shape is tracked in GAP-MI-01.
+    let pipe_box: [content.QuarterBox; 1] = [qbox(3u8, 3u8, 3u8, 13u8, 13u8, 13u8)]
+    set_shape_all(mut b, "pipe", pipe_box)
+
+    // 4. 8 tanks and 8 barrels (keep-contents via MCP1; non-creative carry MITD fill bars).
+    let si: u64 = 0u64
+    while si < 16u64 {
+        let sp: str = storage_path(si)
+        let is_tank: bool = si < 8u64
+        let creative: bool = si == 7u64 || si == 15u64
+        let is_quantum: bool = si == 6u64 || si == 14u64
+        let blast: f32 = if is_quantum || creative { 6000.0f32 } else { 6.0f32 }
+        if is_tank {
+            add_blk_item(
+                mut b, sp,
+                mk_blk(4.0f32, blast, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT,
+                    content.BLK_REQUIRES_TOOL | content.BLK_NO_SUFFOCATE | content.BLK_NO_REDSTONE_CONDUCT | content.BLK_HAS_COMPARATOR,
+                    0u16, 0x8090A0FFu32),
+                .Metal, 1u16, content.ITEM_NO_CONTAINER_WHEN_META,
+            )
+            if !creative {
+                set_bar(mut b, sp, KEY_FLUID_AMT, "", KEY_FLUID_COL, storage_cap_raw(si).to_u64(), content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FROM_CUSTOM_DATA, 0x3F76E4u32)
+            }
+        } else {
+            add_blk_item(
+                mut b, sp,
+                mk_blk(4.0f32, blast, 1u8, content.TOOL_PICKAXE, content.RENDER_SOLID,
+                    content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_ATTACK_INTERACT | content.BLK_HAS_COMPARATOR,
+                    0u16, 0x887050FFu32),
+                .Metal, 1u16, content.ITEM_NO_CONTAINER_WHEN_META,
+            )
+            if !creative {
+                let max_items: u64 = storage_cap_raw(si).to_u64() * 64u64
+                set_bar(mut b, sp, KEY_ITEM_AMT, "", "", max_items, content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FIXED_RGB, 0x6666FFu32)
+            }
+        }
+        si += 1u64
+    }
+
+    // 5. 108 machines (directional facing + active; 15 electric machines also carry `hull` 0..=4).
+    let mach_flags: u32 = content.BLK_OPAQUE | content.BLK_REQUIRES_TOOL | content.BLK_NO_REDSTONE_CONDUCT | content.BLK_HAS_COMPARATOR
+    let mach_states: u16 = content.STATE_FACING | content.STATE_ACTIVE
+    ci = 0u64
+    while ci < MI_MACHINE_DATA_CHUNKS {
+        let lines: Vec<str> = mi_machine_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 13u64 && !p[0u64].is_empty() {
+                let id: str = p[0u64].clone()
+                let fl: u32 = (std.num.parse_u64(p[12u64]) ?? 0u64).to_u32()
+                let blast: f32 = if id == "replicator" || id == "nuclear_reactor" || id == "nuclear_item_hatch" || id == "nuclear_fluid_hatch" || id.starts_with("superconductor_") { 6000.0f32 } else { 6.0f32 }
+                add_blk_item(
+                    mut b, id,
+                    mk_blk(4.0f32, blast, 1u8, content.TOOL_PICKAXE, content.RENDER_CUTOUT, mach_flags, mach_states, 0x808080FFu32),
+                    .Metal, 64u16, 0u32,
+                )
+                if (fl & MF_HULL_SWAP) != 0u32 {
+                    let _: bool = b.set_block_state_props(MI_NS, id, hull_prop)
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // 6. 446 plain standalone items (+ 14 MI furnace fuels + 18 nuclear rod MITD bars).
+    ci = 0u64
+    while ci < MI_PLAIN_ITEM_DATA_CHUNKS {
+        let lines: Vec<str> = mi_plain_item_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let id: str = lines[li].clone()
+            if !id.is_empty() {
+                let is_upg: bool = id == "basic_upgrade" || id == "advanced_upgrade" || id == "overdrive_module"
+                let cat: u8 = if is_upg { content.ITEM_UPGRADE } else { content.ITEM_PLAIN }
+                b.add_item_in_tab(MI_NS, id, mk_item(64u16, 0u32, cat, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
+                let ft: u32 = mi_item_fuel_ticks(id)
+                if ft > 0u32 {
+                    let ex: content.ItemExtras = content.item_extras_empty()
+                    ex.fuel_burn_ticks = ft
+                    let _: bool = b.set_item_extras(MI_NS, id, ex)
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+    ci = 0u64
+    while ci < MI_NUCLEAR_ITEM_DATA_CHUNKS {
+        let lines: Vec<str> = mi_nuclear_item_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 10u64 && !p[0u64].is_empty() {
+                let dmax: u64 = std.num.parse_u64(p[9u64]) ?? 0u64
+                if dmax > 0u64 {
+                    set_bar(mut b, p[0u64], KEY_REM_DESINT, "", "", dmax, content.BAR_VIS_PARTIAL, content.BAR_COLOR_HSV_DURABILITY, 0u32)
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // 7. 44 pipe and cable items (use-on hook places/adds into `modern_industrialization:pipe`).
+    ci = 0u64
+    while ci < MI_PIPE_DATA_CHUNKS {
+        let lines: Vec<str> = mi_pipe_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 1u64 && !p[0u64].is_empty() {
+                b.add_item_in_tab(MI_NS, p[0u64], mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // 8. 72 fluids (`TBL_FLUID` + `MFLX_NO_BLOCK`) and their 72 `*_bucket` items.
+    ci = 0u64
+    while ci < MI_FLUID_DATA_CHUNKS {
+        let lines: Vec<str> = mi_fluid_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 6u64 && !p[0u64].is_empty() {
+                let id: str = p[0u64].clone()
+                let rgb: u32 = (std.num.parse_u64(p[1u64]) ?? 0u64).to_u32() & 0x00FF_FFFFu32
+                let op: u32 = (std.num.parse_u64(p[2u64]) ?? 255u64).to_u32() & 0xFFu32
+                let is_gas: bool = p[3u64] == "1"
+                let bp: str = "${id}_bucket"
+                b.add_item_in_tab(MI_NS, bp, mk_item(1u16, 0u32, content.ITEM_BUCKET, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
+                let bex: content.ItemExtras = content.item_extras_empty()
+                bex.craft_remainder = "minecraft:bucket".clone()
+                let _: bool = b.set_item_extras(MI_NS, bp, bex)
+
+                b.add_fluid(MI_NS, id, content.FluidDef {
+                    id_hash: 0u64
+                    name_off: 0u32
+                    name_len: 0u32
+                    color_rgba: (rgb << 8u32) | op
+                    density: if is_gas { -1000i32 } else { 1000i32 }
+                    viscosity: 1000u32
+                    temp_mk: if id == "helium_plasma" { 10_000_000u32 } else if id == "cryofluid" { 100_000u32 } else { 300_000u32 }
+                    luminosity: if id == "helium_plasma" { 15u8 } else { 0u8 }
+                    is_gas
+                    flags: 0u32
+                    block_id: 0u32
+                    bucket_id: 0u32
+                    tex_still_id: 0u32
+                    tex_flow_id: 0u32
+                })
+                let fex: content.FluidExtras = content.fluid_extras_default()
+                fex.block_hash = 0u64
+                fex.bucket_hash = mi_hash(bp)
+                let stex: str = "modern_industrialization:block/fluid/${id}_still"
+                fex.still_tex = stex.clone()
+                fex.flow_tex = stex
+                fex.flags = content.MFLX_NO_BLOCK | content.MFLX_NO_PUSH | content.MFLX_REPLACEABLE | content.MFLX_NO_TINT
+                    | (if op < 255u32 { content.MFLX_TRANSLUCENT } else { 0u32 })
+                b.set_fluid_extras(MI_NS, id, fex)
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // 9. 34 special standalone items.
+    add_hammer(mut b, "iron_hammer", 1666u32, 14u16, "minecraft:iron_ingot", false)
+    add_hammer(mut b, "steel_hammer", 4333u32, 16u16, "modern_industrialization:steel_ingot", false)
+    add_hammer(mut b, "diamond_hammer", 10406u32, 10u16, "minecraft:diamond", false)
+    add_hammer(mut b, "netherite_hammer", 13540u32, 15u16, "minecraft:netherite_ingot", true)
+
+    b.add_item_in_tab(MI_NS, "packer_block_template", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "packer_double_ingot_template", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "air_intake", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "quantum_circuit_board", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "quantum_circuit", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "qubit", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "singularity", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_EPIC, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "turbo_upgrade", mk_item(64u16, 0u32, content.ITEM_UPGRADE, content.RARITY_UNCOMMON, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "highly_advanced_upgrade", mk_item(64u16, 0u32, content.ITEM_UPGRADE, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "quantum_upgrade", mk_item(1u16, 0u32, content.ITEM_UPGRADE, content.RARITY_RARE, 0u32), MI_NS, MI_TAB_PATH)
+
+    b.add_item_in_tab(MI_NS, "redstone_control_module", mk_item(64u16, 0u32, content.ITEM_UPGRADE, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "wrench", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK | content.ITEM_USE_FIRST), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "steel_upgrade", mk_item(64u16, 0u32, content.ITEM_UPGRADE, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "config_card", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "wax", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_USE_ON_HOOK), MI_NS, MI_TAB_PATH)
+    b.add_item_in_tab(MI_NS, "guidebook", mk_item(64u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, 0u32), MI_NS, MI_TAB_PATH)
+    let gb_ex: content.ItemExtras = content.item_extras_empty()
+    gb_ex.fuel_burn_ticks = 300u32
+    let _: bool = b.set_item_extras(MI_NS, "guidebook", gb_ex)
+
+    // Edible Mixed Iridium Ingot (upstream nutrition=20, saturationModifier=1.0).
+    let ir_food: content.ItemDef = mk_item(64u16, 0u32, content.ITEM_FOOD, content.RARITY_COMMON, 0u32)
+    ir_food.nutrition = 20u16
+    ir_food.saturation = 1.0f32
+    b.add_item_in_tab(MI_NS, "mixed_ingot_iridium", ir_food, MI_NS, MI_TAB_PATH)
+
+    // Steam Mining Drill (ITEM_NO_ANVIL; rename-only allow tracked in GAP-SW-07; dynamic speed in GAP-MI-02).
+    let sd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    sd.attack_dmg = 5.0f32
+    sd.attack_speed = -2.8f32
+    sd.mining_speed = 6.0f32
+    sd.harvest_tier = 2u8
+    b.add_item_in_tab(MI_NS, "steam_mining_drill", sd, MI_NS, MI_TAB_PATH)
+    let sd_ex: content.ItemExtras = content.item_extras_empty()
+    sd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    sd_ex.tool_damage_per_block = 0u8
+    sd_ex.mineable_tag = "modern_industrialization:mineable/drill".clone()
+    let _: bool = b.set_item_extras(MI_NS, "steam_mining_drill", sd_ex)
+    set_bar(mut b, "steam_mining_drill", KEY_WATER, "", "", STEAM_DRILL_MAX_WATER.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, 0x3F76E4u32)
+
+    // Diesel Mining Drill & Diesel Chainsaw.
+    let dd: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    dd.attack_dmg = 7.0f32
+    dd.attack_speed = -2.8f32
+    dd.mining_speed = 20.0f32
+    dd.harvest_tier = 4u8
+    b.add_item_in_tab(MI_NS, "diesel_mining_drill", dd, MI_NS, MI_TAB_PATH)
+    let dd_ex: content.ItemExtras = content.item_extras_empty()
+    dd_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    dd_ex.tool_damage_per_block = 0u8
+    dd_ex.mineable_tag = "modern_industrialization:mineable/drill".clone()
+    let _: bool = b.set_item_extras(MI_NS, "diesel_mining_drill", dd_ex)
+    set_bar(mut b, "diesel_mining_drill", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_TOOL_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
+
+    let dc: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_TOOL, content.RARITY_COMMON, content.ITEM_NO_ANVIL)
+    dc.attack_dmg = 12.0f32
+    dc.attack_speed = -2.4f32
+    dc.mining_speed = 20.0f32
+    dc.harvest_tier = 4u8
+    b.add_item_in_tab(MI_NS, "diesel_chainsaw", dc, MI_NS, MI_TAB_PATH)
+    let dc_ex: content.ItemExtras = content.item_extras_empty()
+    dc_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM | content.MITX_FLAG_HAS_TOOL_DAMAGE
+    dc_ex.tool_damage_per_block = 0u8
+    dc_ex.mineable_tag = "modern_industrialization:mineable/chainsaw".clone()
+    let _: bool = b.set_item_extras(MI_NS, "diesel_chainsaw", dc_ex)
+    set_bar(mut b, "diesel_chainsaw", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_TOOL_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
+
+    // Portable Storage Unit.
+    b.add_item_in_tab(MI_NS, "portable_storage_unit", mk_item(1u16, 0u32, content.ITEM_PLAIN, content.RARITY_COMMON, content.ITEM_NO_CONTAINER_WHEN_META), MI_NS, MI_TAB_PATH)
+    let psu_ex: content.ItemExtras = content.item_extras_empty()
+    psu_ex.flags = content.MITX_FLAG_NO_REEQUIP_ANIM
+    let _: bool = b.set_item_extras(MI_NS, "portable_storage_unit", psu_ex)
+    set_bar(mut b, "portable_storage_unit", KEY_ENERGY, KEY_ENERGY_MAX, "", 1u64, content.BAR_VIS_NON_EMPTY, content.BAR_COLOR_FIXED_RGB, 0xFF3333u32)
+
+    // Armor sets (Rubber, Diesel Jetpack, GraviChestPlate, Quantum).
+    add_armor(mut b, "rubber_helmet", content.ARMOR_HEAD, 400u32, 1.0f32, 10u16, content.RARITY_COMMON, "modern_industrialization:rubber", "modern_industrialization:rubber_sheet", false)
+    add_armor(mut b, "rubber_boots", content.ARMOR_FEET, 400u32, 1.0f32, 10u16, content.RARITY_COMMON, "modern_industrialization:rubber", "modern_industrialization:rubber_sheet", false)
+    add_armor(mut b, "diesel_jetpack", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_COMMON, "modern_industrialization:diesel_jetpack", "", true)
+    set_bar(mut b, "diesel_jetpack", KEY_FLUID_AMT, "", KEY_FLUID_COL, DIESEL_JETPACK_CAP_MB.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FROM_CUSTOM_DATA, 0xE9BF2Du32)
+    add_armor(mut b, "gravichestplate", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_RARE, "modern_industrialization:gravichestplate", "", true)
+    set_bar(mut b, "gravichestplate", KEY_ENERGY, "", "", GRAVI_ENERGY_CAP.to_u64(), content.BAR_VIS_ALWAYS, content.BAR_COLOR_FIXED_RGB, 0xFF3333u32)
+
+    add_armor(mut b, "quantum_helmet", content.ARMOR_HEAD, 0u32, 0.0f32, 0u16, content.RARITY_EPIC, "modern_industrialization:quantum", "", false)
+    add_armor(mut b, "quantum_chestplate", content.ARMOR_CHEST, 0u32, 0.0f32, 0u16, content.RARITY_EPIC, "modern_industrialization:quantum", "", false)
+    add_armor(mut b, "quantum_leggings", content.ARMOR_LEGS, 0u32, 0.0f32, 0u16, content.RARITY_EPIC, "modern_industrialization:quantum", "", false)
+    add_armor(mut b, "quantum_boots", content.ARMOR_FEET, 0u32, 0.0f32, 0u16, content.RARITY_EPIC, "modern_industrialization:quantum", "", false)
+
+    // Quantum Sword (high base attack so Weakness never zeroes it; HOOK_COMBAT_DAMAGE sets i32::MAX).
+    let qs: content.ItemDef = mk_item(1u16, 0u32, content.ITEM_WEAPON, content.RARITY_EPIC, content.ITEM_NO_CREATIVE_BREAK)
+    qs.attack_dmg = 1000.0f32
+    qs.attack_speed = -2.4f32
+    b.add_item_in_tab(MI_NS, "quantum_sword", qs, MI_NS, MI_TAB_PATH)
+
+    // 10. Creative tab linked strictly by `id_hash` to `modern_industrialization:forge_hammer`.
+    b.add_creative_tab_with_icon(
+        MI_NS, MI_TAB_PATH, MI_TAB_TITLE,
+        content.CreativeTabDef {
+            id_hash: 0u64, name_off: 0u32, name_len: 0u32, title_off: 0u32, title_len: 0u32,
+            icon_item_id: content.CREATIVE_TAB_ICON_NONE, sort_order: 0u16, flags: 0u16,
+        },
+        MI_NS, "forge_hammer",
+    )
+
+    // 11. 2 keybinds: V (86) = toggle_flight, Y (89) = toggle_3x3.
+    add_kb(mut b, "toggle_flight", 86u16)
+    add_kb(mut b, "toggle_3x3", 89u16)
+
+    // 12. 4 `MCRT` custom advancement criterion triggers.
+    b.add_criterion_trigger(MI_NS, "player_logged_in")
+    b.add_criterion_trigger(MI_NS, "used_steel_upgrade")
+    b.add_criterion_trigger(MI_NS, "built_multiblock")
+    b.add_criterion_trigger(MI_NS, "overlapping_recipes")
+}
+
+/// Builds the standalone BLAKE3-sealed `MCNT` content pack bytes for unit tests.
+pub fn build_content_defs() -> Vec<u8> {
+    let b: content.ContentPackBuilder = content.ContentPackBuilder.new()
+    register_content(mut b)
+    content.ContentPackBuilder.finish(move b)
+}

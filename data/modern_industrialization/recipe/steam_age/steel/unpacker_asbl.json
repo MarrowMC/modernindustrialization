@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PGP",
+    "RCR",
+    "ppp"
+  ],
+  "key": {
+    "G": "#c:gears/bronze",
+    "C": "modern_industrialization:steel_machine_casing",
+    "p": "#modern_industrialization:fluid_pipes",
+    "P": "#modern_industrialization:item_pipes",
+    "R": "#c:rods/bronze"
+  },
+  "result": {
+    "id": "modern_industrialization:steel_unpacker"
+  }
+}

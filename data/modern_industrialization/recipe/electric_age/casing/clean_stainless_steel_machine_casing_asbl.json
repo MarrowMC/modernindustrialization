@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "AAA",
+    "AGA",
+    "AAA"
+  ],
+  "key": {
+    "A": "#c:plates/stainless_steel",
+    "G": "#c:gears/stainless_steel"
+  },
+  "result": {
+    "id": "modern_industrialization:clean_stainless_steel_machine_casing"
+  }
+}

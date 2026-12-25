@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "###",
+    "#G#",
+    "###"
+  ],
+  "key": {
+    "#": "#c:plates/aluminum",
+    "G": "#c:glass_blocks"
+  },
+  "result": {
+    "id": "modern_industrialization:aluminum_tank"
+  }
+}

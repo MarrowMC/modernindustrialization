@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/tin",
+    "R": "modern_industrialization:tin_ring",
+    "b": "modern_industrialization:tin_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:tin_gear"
+  }
+}

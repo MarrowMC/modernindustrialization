@@ -1,0 +1,147 @@
+namespace modernindustrialization
+
+// All applicable upstream `MIServerConfig`, `MIStartupConfig`, and `MIClientConfig`
+// options persisted via `marrow.Save.cfg_get` / `cfg_set`.
+
+/// Runtime configuration for Modern Industrialization.
+@derive(Copy, Eq)
+pub struct MiConfig {
+    /// FE (PortBus energy) per 1 MI EU (`1..=1000`, default `10`).
+    pub fe_per_eu: i32
+    /// mB of steam produced per 1 mB of boiled water (`1..=1000`, default `16`).
+    pub steam_per_water: i32
+    /// Base item pipe transfer per 60 ticks (`1..=1024`, default `16`).
+    pub base_item_pipe_transfer: i32
+    /// Grant the MI Guidebook on a player's first join (default `true`).
+    pub spawn_with_guidebook: bool
+    /// Grant the MI Guidebook on respawn (default `true`).
+    pub respawn_with_guidebook: bool
+    /// Enable compostable -> plant oil centrifuge recipes (default `true`; dynamic query blocked on `GAP-MI-03`).
+    pub compostable_to_plant_oil: bool
+    /// Enable stonecutter -> cutting machine recipes (default `true`; dynamic query blocked on `GAP-MI-03`).
+    pub stonecutter_to_cutting: bool
+    /// Allow external `PortBus` energy to insert into MI machines (default `false`).
+    pub bidirectional_energy: bool
+    /// Enable `/mi` privileged debug commands (`perm_level >= 4`, default `true` in early builds).
+    pub debug_commands: bool
+    /// Maximum Distillation Tower height (`1..=32`, default `9`).
+    pub max_dist_tower_height: i32
+    /// Vertical offset (px) of the jetpack/GraviChestPlate HUD overlay (`0..=10000`, default `4`).
+    pub armor_hud_y: i32
+    /// Render 3D item icon and count on barrel faces (default `true`).
+    pub barrel_content_rendering: bool
+    /// Show valid hatch positions when holding a hatch (default `true`).
+    pub hatch_placement_overlay: bool
+    /// Max distance for multiblock preview/error overlay (`0..=128`, default `32`).
+    pub max_mb_overlay_range: i32
+    /// Show tooltip when aiming at a multiblock preview cell (default `true`).
+    pub mb_tooltip_overlay: bool
+    /// Show total EU value on fuel item tooltips (default `true`).
+    pub fuel_tooltips: bool
+    /// Show item tags on tooltips (default `false`).
+    pub item_tag_tooltips: bool
+    /// Show default ore-generation Y-range tooltips (default `true`).
+    pub ore_gen_tooltips: bool
+}
+
+/// Returns the default upstream-aligned `MiConfig`.
+@budget(max_heap_allocs: 0)
+pub fn MiConfig.defaults() -> MiConfig {
+    MiConfig {
+        fe_per_eu: 10i32,
+        steam_per_water: 16i32,
+        base_item_pipe_transfer: 16i32,
+        spawn_with_guidebook: true,
+        respawn_with_guidebook: true,
+        compostable_to_plant_oil: true,
+        stonecutter_to_cutting: true,
+        bidirectional_energy: false,
+        debug_commands: true,
+        max_dist_tower_height: 9i32,
+        armor_hud_y: 4i32,
+        barrel_content_rendering: true,
+        hatch_placement_overlay: true,
+        max_mb_overlay_range: 32i32,
+        mb_tooltip_overlay: true,
+        fuel_tooltips: true,
+        item_tag_tooltips: false,
+        ore_gen_tooltips: true,
+    }
+}
+
+/// Clamps all numeric fields of `c` into their valid upstream ranges.
+@budget(max_heap_allocs: 0)
+pub fn config_clamp(c: MiConfig) -> MiConfig {
+    let r: MiConfig = c
+    r.fe_per_eu = std.num.clamp(r.fe_per_eu, 1i32, 1000i32)
+    r.steam_per_water = std.num.clamp(r.steam_per_water, 1i32, 1000i32)
+    r.base_item_pipe_transfer = std.num.clamp(r.base_item_pipe_transfer, 1i32, 1024i32)
+    r.max_dist_tower_height = std.num.clamp(r.max_dist_tower_height, 1i32, 32i32)
+    r.armor_hud_y = std.num.clamp(r.armor_hud_y, 0i32, 10000i32)
+    r.max_mb_overlay_range = std.num.clamp(r.max_mb_overlay_range, 0i32, 128i32)
+    r
+}
+
+priv fn cfg_i32(key: str, def: i32, lo: i32, hi: i32) -> i32 needs { marrow.Save } {
+    let s: str = marrow.Save.cfg_get(key, "${def}")
+    let v: i64 = std.num.parse_i64(s) ?? def.to_i64()
+    if v < lo.to_i64() { lo } else if v > hi.to_i64() { hi } else { v.to_i32() }
+}
+
+priv fn cfg_bool(key: str, def: bool) -> bool needs { marrow.Save } {
+    let fb: str = if def { "true" } else { "false" }
+    let s: str = marrow.Save.cfg_get(key, fb)
+    if s == "true" || s == "1" { true } else if s == "false" || s == "0" { false } else { def }
+}
+
+priv fn cfg_put_bool(key: str, v: bool) needs { marrow.Save } {
+    marrow.Save.cfg_set(key, if v { "true" } else { "false" })
+}
+
+/// Loads `MiConfig` from `marrow.Save`.
+pub fn config_load() -> MiConfig needs { marrow.Save } {
+    let d: MiConfig = MiConfig.defaults()
+    config_clamp(MiConfig {
+        fe_per_eu: cfg_i32("forgeEnergyPerEu", d.fe_per_eu, 1i32, 1000i32),
+        steam_per_water: cfg_i32("steamPerWater", d.steam_per_water, 1i32, 1000i32),
+        base_item_pipe_transfer: cfg_i32("baseItemPipeTransfer", d.base_item_pipe_transfer, 1i32, 1024i32),
+        spawn_with_guidebook: cfg_bool("spawnWithGuideBook", d.spawn_with_guidebook),
+        respawn_with_guidebook: cfg_bool("respawnWithGuideBook", d.respawn_with_guidebook),
+        compostable_to_plant_oil: cfg_bool("compostableToPlantOil", d.compostable_to_plant_oil),
+        stonecutter_to_cutting: cfg_bool("stonecutterToCuttingMachine", d.stonecutter_to_cutting),
+        bidirectional_energy: cfg_bool("bidirectionalEnergyCompat", d.bidirectional_energy),
+        debug_commands: cfg_bool("debugCommands", d.debug_commands),
+        max_dist_tower_height: cfg_i32("maxDistillationTowerHeight", d.max_dist_tower_height, 1i32, 32i32),
+        armor_hud_y: cfg_i32("armorHudYPosition", d.armor_hud_y, 0i32, 10000i32),
+        barrel_content_rendering: cfg_bool("barrelContentRendering", d.barrel_content_rendering),
+        hatch_placement_overlay: cfg_bool("hatchPlacementOverlay", d.hatch_placement_overlay),
+        max_mb_overlay_range: cfg_i32("maxMultiblockHighlightOverlayRange", d.max_mb_overlay_range, 0i32, 128i32),
+        mb_tooltip_overlay: cfg_bool("multiblockTooltipOverlay", d.mb_tooltip_overlay),
+        fuel_tooltips: cfg_bool("fuelTooltips", d.fuel_tooltips),
+        item_tag_tooltips: cfg_bool("itemTagTooltips", d.item_tag_tooltips),
+        ore_gen_tooltips: cfg_bool("defaultOreGenTooltips", d.ore_gen_tooltips),
+    })
+}
+
+/// Persists `MiConfig` to `marrow.Save`.
+pub fn config_save(raw: MiConfig) needs { marrow.Save } {
+    let c: MiConfig = config_clamp(raw)
+    marrow.Save.cfg_set("forgeEnergyPerEu", "${c.fe_per_eu}")
+    marrow.Save.cfg_set("steamPerWater", "${c.steam_per_water}")
+    marrow.Save.cfg_set("baseItemPipeTransfer", "${c.base_item_pipe_transfer}")
+    cfg_put_bool("spawnWithGuideBook", c.spawn_with_guidebook)
+    cfg_put_bool("respawnWithGuideBook", c.respawn_with_guidebook)
+    cfg_put_bool("compostableToPlantOil", c.compostable_to_plant_oil)
+    cfg_put_bool("stonecutterToCuttingMachine", c.stonecutter_to_cutting)
+    cfg_put_bool("bidirectionalEnergyCompat", c.bidirectional_energy)
+    cfg_put_bool("debugCommands", c.debug_commands)
+    marrow.Save.cfg_set("maxDistillationTowerHeight", "${c.max_dist_tower_height}")
+    marrow.Save.cfg_set("armorHudYPosition", "${c.armor_hud_y}")
+    cfg_put_bool("barrelContentRendering", c.barrel_content_rendering)
+    cfg_put_bool("hatchPlacementOverlay", c.hatch_placement_overlay)
+    marrow.Save.cfg_set("maxMultiblockHighlightOverlayRange", "${c.max_mb_overlay_range}")
+    cfg_put_bool("multiblockTooltipOverlay", c.mb_tooltip_overlay)
+    cfg_put_bool("fuelTooltips", c.fuel_tooltips)
+    cfg_put_bool("itemTagTooltips", c.item_tag_tooltips)
+    cfg_put_bool("defaultOreGenTooltips", c.ore_gen_tooltips)
+}

@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pd"
+  ],
+  "key": {
+    "d": "#c:dyes/light_gray",
+    "p": "#modern_industrialization:fluid_pipes"
+  },
+  "result": {
+    "id": "modern_industrialization:light_gray_fluid_pipe"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/gold",
+    "R": "modern_industrialization:gold_ring",
+    "b": "modern_industrialization:gold_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:gold_gear"
+  }
+}

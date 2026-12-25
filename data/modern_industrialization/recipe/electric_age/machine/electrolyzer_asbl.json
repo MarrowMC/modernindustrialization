@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cCc",
+    "rHr",
+    "cPc"
+  ],
+  "key": {
+    "c": "modern_industrialization:cupronickel_wire_magnetic",
+    "r": "#c:rods/aluminum",
+    "H": "modern_industrialization:basic_machine_hull",
+    "C": "modern_industrialization:electronic_circuit",
+    "P": "modern_industrialization:large_pump"
+  },
+  "result": {
+    "id": "modern_industrialization:electrolyzer"
+  }
+}

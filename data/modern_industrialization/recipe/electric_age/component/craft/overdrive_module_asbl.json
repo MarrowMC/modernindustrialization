@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "wdw",
+    "tbt",
+    "wdw"
+  ],
+  "key": {
+    "d": "modern_industrialization:diode",
+    "t": "modern_industrialization:transistor",
+    "w": "modern_industrialization:electrum_fine_wire",
+    "b": "modern_industrialization:electronic_circuit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:overdrive_module"
+  }
+}

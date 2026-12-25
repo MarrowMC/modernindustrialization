@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "#T#",
+    "#F#",
+    "BBB"
+  ],
+  "key": {
+    "#": "#c:plates/steel",
+    "T": "modern_industrialization:steel_tank",
+    "B": "modern_industrialization:fire_clay_bricks",
+    "F": "minecraft:furnace"
+  },
+  "result": {
+    "id": "modern_industrialization:steel_boiler"
+  }
+}

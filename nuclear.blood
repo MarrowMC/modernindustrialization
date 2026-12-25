@@ -1,0 +1,403 @@
+namespace modernindustrialization
+
+// Exact 2D `NuclearGridHelper` simulation from Modern Industrialization 2.5.14:
+// - Up to 11x11 (Extreme) grid using fixed 121-element arrays (zero heap allocs!)
+// - Fast & thermal neutron random walk (`MAX_SPLIT = 30`, bounded 256 hops/packet)
+// - 15 fuel rods (U, LEU, HEU, LE-MOX, HE-MOX x 1/2/4), 3 absorbables, 2 heat exchangers
+// - 4 coolant fluids (water, heavy water, HP water, HP heavy water -> deuterium/tritium at /81)
+// - 10-substep 3-pass heat diffusion (clamped >= 0, `MAX_TEMPERATURE = 3250`, `EU_PER_DEGREE = 64`)
+// - `SteamHeater` boiling up to `8192` EU/t per `nuclear_fluid_hatch`
+
+/// EU carried by one fast neutron when slowed or absorbed.
+pub const NUC_EU_FAST_NEUTRON: f64 = 8.0f64
+/// Base heat conduction of an empty nuclear hatch.
+pub const NUC_BASE_HEAT_COND: f64 = 0.01f64
+/// Spontaneous base neutron flux added to every fuel rod per tick.
+pub const NUC_BASE_NEUTRON: f64 = 0.1f64
+/// Maximum nuclear hatch temperature (C).
+pub const NUC_MAX_TEMP: f64 = 3250.0f64
+/// EU per degree Celsius of nuclear hatch temperature.
+pub const NUC_EU_PER_DEGREE: f64 = 64.0f64
+/// Maximum steam EU/t boiled by one `nuclear_fluid_hatch`.
+pub const NUC_MAX_HATCH_EU: i64 = 8192i64
+/// Maximum neutron-packet splits per fuel rod per tick.
+priv const NUC_MAX_SPLIT: i32 = 30i32
+/// Safety cap on scattering hops per neutron packet.
+priv const NUC_MAX_HOPS: u32 = 256u32
+/// Heat diffusion numerical substeps per tick.
+priv const NUC_SUBSTEPS: u32 = 10u32
+/// Maximum grid cells (`11 * 11`).
+pub const NUC_MAX_CELLS: u64 = 121u64
+
+/// Precomputed neutron-interaction properties for a nuclear coolant fluid.
+@derive(Copy, Eq)
+pub struct NuclearFluidSpec {
+    /// `true` if valid coolant.
+    pub valid: bool
+    /// Heat conduction delta (`base * density`).
+    pub heat_cond: f64
+    /// Fast-to-thermal slowing probability.
+    pub slow_prob: f64
+    /// Total thermal interaction probability.
+    pub thermal_prob: f64
+    /// Total fast interaction probability.
+    pub fast_prob: f64
+    /// Relative thermal absorption probability.
+    pub thermal_abs_rel: f64
+    /// Relative fast absorption probability.
+    pub fast_abs_rel: f64
+    /// Neutron-capture product fluid hash (`deuterium` or `tritium`).
+    pub product_hash: u64
+    /// Product mB per reaction.
+    pub product_amt: i64
+    /// Reaction probability multiplier (before `/ 81.0`).
+    pub product_prob: f64
+}
+
+/// Returns the `NuclearFluidSpec` for `fluid_hash` (exact `FluidNuclearComponent.init`).
+@budget(max_heap_allocs: 0)
+pub fn nuclear_fluid_spec(cat: MiCatalog, fh: u64) -> NuclearFluidSpec {
+    if fh == cat.h_water {
+        NuclearFluidSpec { valid: true, heat_cond: 0.05f64, slow_prob: 0.95f64, thermal_prob: 0.325f64, fast_prob: 0.7625f64, thermal_abs_rel: 0.268064f64, fast_abs_rel: 0.035680f64, product_hash: cat.h_deuterium, product_amt: 1i64, product_prob: 1.0f64 }
+    } else if fh == cat.h_heavy_water {
+        NuclearFluidSpec { valid: true, heat_cond: 0.06f64, slow_prob: 0.80f64, thermal_prob: 0.167f64, fast_prob: 0.6535f64, thermal_abs_rel: 0.110566f64, fast_abs_rel: 0.009483f64, product_hash: cat.h_tritium, product_amt: 1i64, product_prob: 1.0f64 }
+    } else if fh == cat.h_hp_water {
+        NuclearFluidSpec { valid: true, heat_cond: 0.20f64, slow_prob: 0.95f64, thermal_prob: 0.544375f64, fast_prob: 0.943594f64, thermal_abs_rel: 0.268064f64, fast_abs_rel: 0.035680f64, product_hash: cat.h_deuterium, product_amt: 8i64, product_prob: 0.125f64 }
+    } else if fh == cat.h_hp_heavy_water {
+        NuclearFluidSpec { valid: true, heat_cond: 0.24f64, slow_prob: 0.80f64, thermal_prob: 0.306111f64, fast_prob: 0.879938f64, thermal_abs_rel: 0.110566f64, fast_abs_rel: 0.009483f64, product_hash: cat.h_tritium, product_amt: 8i64, product_prob: 0.125f64 }
+    } else {
+        NuclearFluidSpec { valid: false, heat_cond: 0.0f64, slow_prob: 0.5f64, thermal_prob: 0.0f64, fast_prob: 0.0f64, thermal_abs_rel: 0.0f64, fast_abs_rel: 0.0f64, product_hash: 0u64, product_amt: 0i64, product_prob: 0.0f64 }
+    }
+}
+
+/// Exact upstream `NuclearFuel.efficiencyFactor(temperature)`.
+@budget(max_heap_allocs: 0)
+pub fn nuclear_efficiency_factor(temp: f64, lo: i32, hi: i32) -> f64 {
+    let lof: f64 = lo.to_f64()
+    let hif: f64 = hi.to_f64()
+    if temp <= lof { return 1.0f64 }
+    if hif <= lof || temp >= hif { return 0.0f64 }
+    1.0f64 - (temp - lof) / (hif - lof)
+}
+
+/// Stochastic rounding of a non-negative `f64` to `i32` (exact `randIntFromDouble`).
+@budget(max_heap_allocs: 0)
+pub fn nuc_rand_int(v: f64, mut rng: prim.SplitMix64) -> i32 {
+    if v <= 0.0f64 { return 0i32 }
+    if v >= 1_000_000_000.0f64 { return 1_000_000_000i32 }
+    let fl: i64 = v.to_i64()
+    let frac: f64 = v - fl.to_f64()
+    let extra: i64 = if rng.next_f64() < frac { 1i64 } else { 0i64 }
+    (fl + extra).to_i32()
+}
+
+/// Maps a hatch world position into Nuclear Reactor `(gx, gz)` grid coordinates.
+@budget(max_heap_allocs: 0)
+pub fn nuclear_hatch_grid_pos(ctrl: BlockCoord, facing: u8, size: i32, hp: BlockCoord) -> (i32, i32) {
+    let x0: i32 = hp.x - ctrl.x
+    let z0: i32 = hp.z - ctrl.z
+    let half: i32 = size / 2i32
+    if facing == DIR_NORTH { (half + x0, z0) }
+    else if facing == DIR_SOUTH { (half - x0, -z0) }
+    else if facing == DIR_EAST { (half + z0, -x0) }
+    else { (half - z0, x0) }
+}
+
+/// Runs one zero-allocation 2D nuclear simulation tick over `grid_idx` (indices into `machines`,
+/// `-1` for empty/casing cells). Returns `(has_fuel, eu_produced, eu_fuel_consumed)`.
+@budget(max_heap_allocs: 0)
+pub fn nuclear_simulate_step(
+    cat: MiCatalog,
+    mut machines: [MachineNode],
+    size: u64,
+    grid_idx: [i32; 121],
+    use_fuel: bool,
+    steam_per_water: i32,
+    mut rng: prim.SplitMix64,
+) -> (bool, f64, f64) {
+    if size == 0u64 || size > 11u64 { return (false, 0.0f64, 0.0f64) }
+    let sz: i32 = size.to_i32()
+    let dx: [i32; 4] = [1i32, 0i32, -1i32, 0i32]
+    let dy: [i32; 4] = [0i32, 1i32, 0i32, -1i32]
+
+    let recv_fast: [i32; 121] = [0i32; 121]
+    let recv_therm: [i32; 121] = [0i32; 121]
+    let flux_tick: [i32; 121] = [0i32; 121]
+    let eu_gen_tick: [f64; 121] = [0.0f64; 121]
+    let has_fuel: bool = false
+    let eu_fuel_consumed: f64 = 0.0f64
+
+    // 1. Neutron generation & random walk.
+    if use_fuel {
+        let i: i32 = 0i32
+        while i < sz {
+            let j: i32 = 0i32
+            while j < sz {
+                let ci: u64 = (i * sz + j).to_u64()
+                let mi_raw: i32 = grid_idx[ci]
+                if mi_raw >= 0i32 && mi_raw.to_u64() < machines.len() {
+                    let mi: u64 = mi_raw.to_u64()
+                    let def_k: u8 = cat.machines[machines[mi].def_idx.to_u64()].kind
+                    if def_k == MK_NUC_ITEM_HATCH && machines[mi].items.len() >= 1u64 {
+                        let st: MiStack = machines[mi].items[0u64].stack
+                        if !st.is_empty() {
+                            if cat_find_nuclear(cat, st.item_hash) is .Some(ni) {
+                                let ns: NuclearItemSpec = cat.nuclear[ni]
+                                if ns.kind == 0u8 || ns.kind == 1u8 {
+                                    let mean_n: f64 = machines[mi].nuc_abs_avg + (if ns.kind == 0u8 { NUC_BASE_NEUTRON } else { 0.0f64 })
+                                    let rem_d: i32 = if machines[mi].nuc_rem_desint <= 0i32 { ns.desint_max } else { machines[mi].nuc_rem_desint }
+                                    let want_abs: i32 = nuc_rand_int(mean_n, mut rng)
+                                    let actual_abs: i32 = if want_abs > rem_d { rem_d } else { want_abs }
+                                    let new_rem: i32 = rem_d - actual_abs
+                                    let n_prime: i32 = 0i32
+                                    if ns.kind == 0u8 {
+                                        has_fuel = true
+                                        eu_fuel_consumed += actual_abs.to_f64() * ns.total_eu.to_f64()
+                                        let eff: f64 = nuclear_efficiency_factor(machines[mi].temp, ns.temp_lo, ns.temp_hi)
+                                        n_prime = nuc_rand_int(eff * actual_abs.to_f64() * ns.mult, mut rng)
+                                    }
+                                    if new_rem <= 0i32 {
+                                        // Deplete atomically only if output slots can hold all `size` depleted rods.
+                                        let ok_out: bool = if ns.depleted_hash != 0u64 && ns.size > 0u8 {
+                                            mach_insert_output_item(mut machines[mi], ns.depleted_hash, 0u32, ns.size.to_u32(), 64u32, true) == ns.size.to_u32()
+                                        } else {
+                                            true
+                                        }
+                                        if ok_out {
+                                            if ns.depleted_hash != 0u64 && ns.size > 0u8 {
+                                                let _ = mach_insert_output_item(mut machines[mi], ns.depleted_hash, 0u32, ns.size.to_u32(), 64u32, false)
+                                            }
+                                            machines[mi].items[0u64].stack = MiStack.empty()
+                                            machines[mi].nuc_rem_desint = 0i32
+                                        } else {
+                                            machines[mi].nuc_rem_desint = 1i32
+                                        }
+                                    } else {
+                                        machines[mi].nuc_rem_desint = new_rem
+                                    }
+
+                                    if n_prime > 0i32 && ns.mult > 0.0f64 {
+                                        let d_heat: f64 = n_prime.to_f64() * ns.direct_eu.to_f64() / ns.mult
+                                        let nt: f64 = machines[mi].temp + d_heat / NUC_EU_PER_DEGREE
+                                        machines[mi].temp = if nt > NUC_MAX_TEMP { NUC_MAX_TEMP } else { nt }
+                                        eu_gen_tick[ci] += d_heat
+
+                                        let split: i32 = if n_prime < NUC_MAX_SPLIT { n_prime } else { NUC_MAX_SPLIT }
+                                        let per: i32 = n_prime / split
+                                        let k: i32 = 0i32
+                                        while k <= split {
+                                            let nn: i32 = if k < split { per } else { n_prime % split }
+                                            if nn > 0i32 {
+                                                let is_fast: bool = true
+                                                let dir: u64 = rng.next_u64() & 3u64
+                                                let px: i32 = i
+                                                let py: i32 = j
+                                                let hops: u32 = 0u32
+                                                while hops < NUC_MAX_HOPS {
+                                                    if px < 0i32 || px >= sz || py < 0i32 || py >= sz { break }
+                                                    let c2: u64 = (px * sz + py).to_u64()
+                                                    let m2r: i32 = grid_idx[c2]
+                                                    if m2r < 0i32 || m2r.to_u64() >= machines.len() { break }
+                                                    let m2: u64 = m2r.to_u64()
+                                                    flux_tick[c2] += nn
+
+                                                    let dk2: u8 = cat.machines[machines[m2].def_idx.to_u64()].kind
+                                                    let iprob: f64 = 0.0f64
+                                                    let arel: f64 = 0.0f64
+                                                    let sprob: f64 = 0.5f64
+                                                    if dk2 == MK_NUC_ITEM_HATCH && machines[m2].items.len() >= 1u64 {
+                                                        let s2: MiStack = machines[m2].items[0u64].stack
+                                                        if !s2.is_empty() {
+                                                            if cat_find_nuclear(cat, s2.item_hash) is .Some(n2) {
+                                                                let sp2: NuclearItemSpec = cat.nuclear[n2]
+                                                                iprob = if is_fast { sp2.fast_prob } else { sp2.thermal_prob }
+                                                                arel = if is_fast { sp2.fast_abs_rel } else { sp2.thermal_abs_rel }
+                                                                sprob = sp2.slow_prob
+                                                            }
+                                                        }
+                                                    } else if dk2 == MK_NUC_FLUID_HATCH && machines[m2].fluids.len() >= 1u64 {
+                                                        let fl2: CfgFluidSlot = machines[m2].fluids[0u64]
+                                                        if fl2.amount > 0i64 {
+                                                            let fs2: NuclearFluidSpec = nuclear_fluid_spec(cat, fl2.fluid_hash)
+                                                            if fs2.valid {
+                                                                iprob = if is_fast { fs2.fast_prob } else { fs2.thermal_prob }
+                                                                arel = if is_fast { fs2.fast_abs_rel } else { fs2.thermal_abs_rel }
+                                                                sprob = fs2.slow_prob
+                                                            }
+                                                        }
+                                                    }
+
+                                                    if iprob > 0.0f64 && rng.next_f64() < iprob {
+                                                        if rng.next_f64() <= arel {
+                                                            if is_fast {
+                                                                recv_fast[c2] += nn
+                                                                let fh: f64 = nn.to_f64() * NUC_EU_FAST_NEUTRON
+                                                                let t2: f64 = machines[m2].temp + fh / NUC_EU_PER_DEGREE
+                                                                machines[m2].temp = if t2 > NUC_MAX_TEMP { NUC_MAX_TEMP } else { t2 }
+                                                                eu_gen_tick[c2] += fh
+                                                            } else {
+                                                                recv_therm[c2] += nn
+                                                            }
+                                                            break
+                                                        } else {
+                                                            dir = rng.next_u64() & 3u64
+                                                            if is_fast && rng.next_f64() < sprob {
+                                                                is_fast = false
+                                                                let fh: f64 = nn.to_f64() * NUC_EU_FAST_NEUTRON
+                                                                let t2: f64 = machines[m2].temp + fh / NUC_EU_PER_DEGREE
+                                                                machines[m2].temp = if t2 > NUC_MAX_TEMP { NUC_MAX_TEMP } else { t2 }
+                                                                eu_gen_tick[c2] += fh
+                                                            }
+                                                        }
+                                                    }
+                                                    px += dx[dir]
+                                                    py += dy[dir]
+                                                    hops += 1u32
+                                                }
+                                            }
+                                            k += 1i32
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                j += 1i32
+            }
+            i += 1i32
+        }
+    }
+
+    // 2. Cache heat transfer coefficients.
+    let hc: [f64; 121] = [0.0f64; 121]
+    let total_cells: u64 = size * size
+    let idx: u64 = 0u64
+    while idx < total_cells {
+        let mr: i32 = grid_idx[idx]
+        if mr >= 0i32 && mr.to_u64() < machines.len() {
+            let m: u64 = mr.to_u64()
+            let dk: u8 = cat.machines[machines[m].def_idx.to_u64()].kind
+            let delta: f64 = 0.0f64
+            if dk == MK_NUC_ITEM_HATCH && machines[m].items.len() >= 1u64 {
+                let s: MiStack = machines[m].items[0u64].stack
+                if !s.is_empty() {
+                    if cat_find_nuclear(cat, s.item_hash) is .Some(ni) { delta = cat.nuclear[ni].heat_cond }
+                }
+            } else if dk == MK_NUC_FLUID_HATCH && machines[m].fluids.len() >= 1u64 {
+                let fl: CfgFluidSlot = machines[m].fluids[0u64]
+                if fl.amount > 0i64 {
+                    let fs: NuclearFluidSpec = nuclear_fluid_spec(cat, fl.fluid_hash)
+                    if fs.valid { delta = fs.heat_cond }
+                }
+            }
+            let c: f64 = NUC_BASE_HEAT_COND + delta
+            hc[idx] = if c < 0.0f64 { 0.0f64 } else { c }
+        }
+        idx += 1u64
+    }
+
+    // 3. 10-substep 3-pass heat diffusion.
+    let sub: u32 = 0u32
+    while sub < NUC_SUBSTEPS {
+        let t_out: [f64; 121] = [0.0f64; 121]
+        let t_del: [f64; 121] = [0.0f64; 121]
+        let step: u32 = 0u32
+        while step < 3u32 {
+            let i: i32 = 0i32
+            while i < sz {
+                let j: i32 = 0i32
+                while j < sz {
+                    let ca: u64 = (i * sz + j).to_u64()
+                    let mar: i32 = grid_idx[ca]
+                    if mar >= 0i32 && mar.to_u64() < machines.len() {
+                        let ma: u64 = mar.to_u64()
+                        let ta: f64 = machines[ma].temp
+                        if step == 2u32 {
+                            let nt: f64 = ta + t_del[ca]
+                            machines[ma].temp = if nt < 0.0f64 { 0.0f64 } else if nt > NUC_MAX_TEMP { NUC_MAX_TEMP } else { nt }
+                        } else {
+                            let hca: f64 = hc[ca]
+                            if step == 1u32 {
+                                let rem: f64 = if ta < t_out[ca] { ta } else { t_out[ca] }
+                                t_del[ca] -= rem
+                            }
+                            let k: u64 = 0u64
+                            while k < 4u64 {
+                                let i2: i32 = i + dx[k]
+                                let j2: i32 = j + dy[k]
+                                let in_b: bool = i2 >= 0i32 && i2 < sz && j2 >= 0i32 && j2 < sz
+                                let mbr: i32 = if in_b { grid_idx[(i2 * sz + j2).to_u64()] } else { -1i32 }
+                                if mbr >= 0i32 && mbr.to_u64() < machines.len() {
+                                    let cb: u64 = (i2 * sz + j2).to_u64()
+                                    let tb: f64 = machines[mbr.to_u64()].temp
+                                    let ct: f64 = 0.5f64 * (hca + hc[cb]) / 10.0f64
+                                    if ta > tb {
+                                        if step == 0u32 {
+                                            t_out[ca] += (ta - tb) * ct
+                                        } else if t_out[ca] > 0.0f64 {
+                                            let frac: f64 = if ta < t_out[ca] { ta / t_out[ca] } else { 1.0f64 }
+                                            t_del[cb] += frac * (ta - tb) * ct
+                                        }
+                                    }
+                                } else if step == 0u32 {
+                                    t_out[ca] += ta * (0.5f64 * hca / 10.0f64)
+                                }
+                                k += 1u64
+                            }
+                        }
+                    }
+                    j += 1i32
+                }
+                i += 1i32
+            }
+            step += 1u32
+        }
+        sub += 1u32
+    }
+
+    // 4. Per-hatch nuclearTick: EMA neutron history, fluid neutron products, and steam boiling.
+    let eu_produced: f64 = 0.0f64
+    idx = 0u64
+    while idx < total_cells {
+        let mr: i32 = grid_idx[idx]
+        if mr >= 0i32 && mr.to_u64() < machines.len() {
+            let m: u64 = mr.to_u64()
+            let tot_abs: i32 = recv_fast[idx] + recv_therm[idx]
+            // 100-tick exponential moving average matching upstream NeutronHistoryComponent window.
+            machines[m].nuc_abs_avg = machines[m].nuc_abs_avg * 0.99f64 + tot_abs.to_f64() * 0.01f64
+            machines[m].nuc_flux_avg = machines[m].nuc_flux_avg * 0.99f64 + flux_tick[idx].to_f64() * 0.01f64
+            machines[m].nuc_eu_avg = machines[m].nuc_eu_avg * 0.99f64 + eu_gen_tick[idx] * 0.01f64
+            let dk: u8 = cat.machines[machines[m].def_idx.to_u64()].kind
+            if dk == MK_NUC_FLUID_HATCH && machines[m].fluids.len() >= 3u64 {
+                // Neutron capture -> deuterium / tritium (divided by 81 per upstream).
+                let mean_abs: f64 = machines[m].nuc_abs_avg
+                let fl0: CfgFluidSlot = machines[m].fluids[0u64]
+                if fl0.amount > 0i64 && mean_abs > 0.0f64 {
+                    let fs: NuclearFluidSpec = nuclear_fluid_spec(cat, fl0.fluid_hash)
+                    if fs.valid {
+                        let rx: i32 = nuc_rand_int(mean_abs * fs.product_prob / 81.0f64, mut rng)
+                        if rx > 0i32 {
+                            let take: i64 = if rx.to_i64() > fl0.amount { fl0.amount } else { rx.to_i64() }
+                            let prod: i64 = take * fs.product_amt
+                            let ins: i64 = mach_insert_output_fluid(mut machines[m], fs.product_hash, prod, true)
+                            let actual_rx: i64 = if fs.product_amt > 0i64 { ins / fs.product_amt } else { 0i64 }
+                            if actual_rx > 0i64 {
+                                machines[m].fluids[0u64].amount -= actual_rx
+                                if machines[m].fluids[0u64].amount == 0i64 && !machines[m].fluids[0u64].locked {
+                                    machines[m].fluids[0u64].fluid_hash = 0u64
+                                }
+                                let _ = mach_insert_output_fluid(mut machines[m], fs.product_hash, actual_rx * fs.product_amt, false)
+                            }
+                        }
+                    }
+                }
+                // Boil LP/HP water or heavy water into steam.
+                eu_produced += steam_heater_tick_node(cat, mut machines[m], NUC_MAX_TEMP, NUC_MAX_HATCH_EU, 64i64, true, true, false, steam_per_water)
+            }
+        }
+        idx += 1u64
+    }
+
+    (has_fuel, eu_produced, eu_fuel_consumed)
+}

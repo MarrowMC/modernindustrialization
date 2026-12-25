@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pPp",
+    "PLP",
+    "pPp"
+  ],
+  "key": {
+    "P": "#c:plates/invar",
+    "L": "modern_industrialization:stainless_steel_large_plate",
+    "p": "modern_industrialization:advanced_pump"
+  },
+  "result": {
+    "id": "modern_industrialization:small_heat_exchanger"
+  }
+}

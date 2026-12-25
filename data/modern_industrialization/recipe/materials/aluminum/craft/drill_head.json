@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bcp",
+    "GRc",
+    "bGb"
+  ],
+  "key": {
+    "G": "#c:gears/aluminum",
+    "R": "#c:rods/aluminum",
+    "b": "modern_industrialization:aluminum_bolt",
+    "c": "modern_industrialization:aluminum_curved_plate",
+    "p": "#c:plates/aluminum"
+  },
+  "result": {
+    "id": "modern_industrialization:aluminum_drill_head"
+  }
+}

@@ -1,0 +1,299 @@
+namespace modernindustrialization
+
+// Unwrapped canonical `MCP1` (`marrow:mcp1`) item-component codecs matching
+// upstream `MIComponents`. Numeric bar keys use 4- or 8-byte little-endian
+// payloads so `MITD` `Mc264ItemDisplay.readNumeric` renders live fill bars.
+
+/// `MCP1` key: boolean activation flag (4 B LE `u32`, `0` or `1`).
+pub const KEY_ACTIVATED: str = "modern_industrialization:activated"
+/// `MCP1` key: saved camouflage `BlockState` ID (4 B LE `u32`).
+pub const KEY_CAMOUFLAGE: str = "modern_industrialization:camouflage"
+/// `MCP1` key: stored EU (8 B LE `i64`).
+pub const KEY_ENERGY: str = "modern_industrialization:energy"
+/// `MCP1` key: dynamic EU capacity for PSU (8 B LE `i64`).
+pub const KEY_ENERGY_MAX: str = "modern_industrialization:energy_max"
+/// `MCP1` key: redstone control module low-signal mode (4 B LE `u32`).
+pub const KEY_LOW_SIGNAL: str = "modern_industrialization:low_signal"
+/// `MCP1` key: nuclear rod remaining disintegrations (4 B LE `u32`).
+pub const KEY_REM_DESINT: str = "modern_industrialization:remaining_disintegrations"
+/// `MCP1` key: saved pipe connection config on `config_card` (180 B).
+pub const KEY_SAVED_CFG: str = "modern_industrialization:saved_config"
+/// `MCP1` key: silk touch mode on drills/chainsaw (4 B LE `u32`).
+pub const KEY_SILK_TOUCH: str = "modern_industrialization:silk_touch"
+/// `MCP1` key: steam drill remaining burn ticks (4 B LE `u32`).
+pub const KEY_DRILL_FUEL: str = "modern_industrialization:steam_drill_fuel"
+/// `MCP1` key: steam drill stored water in mB (4 B LE `u32`).
+pub const KEY_WATER: str = "modern_industrialization:water"
+/// `MCP1` key: stored fluid hash (8 B LE `u64`).
+pub const KEY_FLUID_HASH: str = "modern_industrialization:fluid_hash"
+/// `MCP1` key: stored fluid amount in mB (8 B LE `i64`).
+pub const KEY_FLUID_AMT: str = "modern_industrialization:fluid_amount"
+/// `MCP1` key: stored fluid 24-bit RGB for `MITD` bar color (4 B LE `u32`).
+pub const KEY_FLUID_COL: str = "modern_industrialization:fluid_color"
+/// `MCP1` key: stored item hash (8 B LE `u64`) for barrels, PSU, and steam drill fuel stack.
+pub const KEY_ITEM_HASH: str = "modern_industrialization:item_hash"
+/// `MCP1` key: stored item `meta_id` (4 B LE `u32`).
+pub const KEY_ITEM_META: str = "modern_industrialization:item_meta"
+/// `MCP1` key: stored item count (8 B LE `i64`).
+pub const KEY_ITEM_AMT: str = "modern_industrialization:item_amount"
+/// `MCP1` key: locked flag on barrel/tank item (4 B LE `u32`).
+pub const KEY_LOCKED: str = "modern_industrialization:locked"
+
+/// Decoded fluid storage on a tank, diesel tool, or diesel jetpack.
+@derive(Copy, Eq)
+pub struct FluidItemData {
+    /// Stored fluid hash (`0` when empty).
+    pub fluid_hash: u64
+    /// Stored fluid amount in mB.
+    pub amount: i64
+    /// Locked flag (tanks).
+    pub locked: bool
+}
+
+/// Decoded item storage on a barrel, PSU, or steam drill.
+@derive(Copy, Eq)
+pub struct ItemStoreData {
+    /// Stored item hash (`0` when empty).
+    pub item_hash: u64
+    /// Stored item `meta_id`.
+    pub meta_id: u32
+    /// Stored item count.
+    pub amount: i64
+    /// Locked flag (barrels).
+    pub locked: bool
+}
+
+/// Decoded pipe connection settings stored on a `config_card`.
+@derive(Copy, Eq)
+pub struct SavedPipeCfg {
+    /// `true` when the card carries a valid saved config.
+    pub valid: bool
+    /// Pipe kind (`PK_ITEM` or `PK_FLUID`).
+    pub kind: u8
+    /// Connection mode (`PC_IN`, `PC_OUT`, `PC_IN_OUT`).
+    pub mode: u8
+    /// Whitelist flag (item pipe).
+    pub whitelist: bool
+    /// Insert priority (`-128..=127`).
+    pub ins_prio: i32
+    /// Extract priority (`-128..=127`).
+    pub ext_prio: i32
+    /// 21-slot item filter hashes.
+    pub filter: [u64; 21]
+}
+
+/// Returns an empty `SavedPipeCfg`.
+@budget(max_heap_allocs: 0)
+pub fn SavedPipeCfg.empty() -> SavedPipeCfg {
+    SavedPipeCfg {
+        valid: false, kind: 0u8, mode: PC_IN, whitelist: true,
+        ins_prio: 0i32, ext_prio: 0i32, filter: [0u64; 21],
+    }
+}
+
+priv fn put_u32_key(mut p: component.ComponentPatch, key: str, v: u32) {
+    let b: [u8; 4] = [0u8; 4]
+    wire.put_u32_le(mut b, 0u64, v)
+    component.ComponentPatch.set_key(mut p, key, b)
+}
+
+priv fn put_u64_key(mut p: component.ComponentPatch, key: str, v: u64) {
+    let b: [u8; 8] = [0u8; 8]
+    wire.put_u64_le(mut b, 0u64, v)
+    component.ComponentPatch.set_key(mut p, key, b)
+}
+
+priv fn merge_patch(base_meta: u32, p: component.ComponentPatch) -> u32 needs { marrow.WorldWrite } {
+    let raw: Vec<u8> = component.encode_patch(p)
+    let nm: u32 = marrow.WorldWrite.component_merge(base_meta, raw.view_of())
+    if nm == META_ID_INVALID { base_meta } else { nm }
+}
+
+/// Reads a 4-byte LE `u32` `MCP1` component (`0` when absent or malformed).
+pub fn comp_read_u32(meta_id: u32, key_hash: u64) -> u32 needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return 0u32 }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, key_hash, mut buf)
+    if rc != 4i64 { return 0u32 }
+    wire.get_u32_le(buf, 0u64)
+}
+
+/// Reads an optional 4-byte LE `u32` `MCP1` component (`.None` when absent).
+pub fn comp_read_u32_opt(meta_id: u32, key_hash: u64) -> Option<u32> needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return .None }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, key_hash, mut buf)
+    if rc != 4i64 { return .None }
+    .Some(wire.get_u32_le(buf, 0u64))
+}
+
+/// Reads an 8-byte LE `u64` `MCP1` component (`0` when absent or malformed).
+pub fn comp_read_u64(meta_id: u32, key_hash: u64) -> u64 needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return 0u64 }
+    let buf: [u8; 8] = [0u8; 8]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, key_hash, mut buf)
+    if rc != 8i64 { return 0u64 }
+    wire.get_u64_le(buf, 0u64)
+}
+
+/// Reads a non-negative 8-byte LE `i64` `MCP1` component (`0` when absent or negative).
+pub fn comp_read_i64_nn(meta_id: u32, key_hash: u64) -> i64 needs { marrow.WorldRead } {
+    let u: u64 = comp_read_u64(meta_id, key_hash)
+    if u > 0x7FFF_FFFF_FFFF_FFFFu64 { 0i64 } else { u.to_i64() }
+}
+
+/// Writes a single 4-byte LE `u32` `MCP1` component onto `base_meta`.
+pub fn comp_write_u32(base_meta: u32, key: str, v: u32) -> u32 needs { marrow.WorldWrite } {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    put_u32_key(mut p, key, v)
+    merge_patch(base_meta, p)
+}
+
+/// Reads `FluidItemData` from `meta_id`.
+pub fn comp_read_fluid(cat: MiCatalog, meta_id: u32) -> FluidItemData needs { marrow.WorldRead } {
+    let fh: u64 = comp_read_u64(meta_id, cat.c_fluid_hash)
+    let amt: i64 = comp_read_i64_nn(meta_id, cat.c_fluid_amt)
+    let lk: bool = comp_read_u32(meta_id, cat.c_locked) != 0u32
+    if fh == 0u64 || (amt <= 0i64 && !lk) {
+        FluidItemData { fluid_hash: 0u64, amount: 0i64, locked: false }
+    } else {
+        FluidItemData { fluid_hash: fh, amount: if amt < 0i64 { 0i64 } else { amt }, locked: lk }
+    }
+}
+
+/// Writes `FluidItemData` (plus `MITD` color key) onto `base_meta`.
+pub fn comp_write_fluid(cat: MiCatalog, base_meta: u32, d: FluidItemData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+    if clear_if_empty && (d.fluid_hash == 0u64 || (d.amount <= 0i64 && !d.locked)) {
+        return component.META_ID_EMPTY
+    }
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let fh: u64 = if d.amount <= 0i64 && !d.locked { 0u64 } else { d.fluid_hash }
+    let amt: u64 = if d.amount <= 0i64 || fh == 0u64 { 0u64 } else { d.amount.to_u64() }
+    let (rgb, _op, _g) = cat_fluid_color(cat, fh)
+    put_u64_key(mut p, KEY_FLUID_HASH, fh)
+    put_u64_key(mut p, KEY_FLUID_AMT, amt)
+    put_u32_key(mut p, KEY_FLUID_COL, rgb & 0x00FF_FFFFu32)
+    put_u32_key(mut p, KEY_LOCKED, if d.locked { 1u32 } else { 0u32 })
+    merge_patch(base_meta, p)
+}
+
+/// Reads `ItemStoreData` from `meta_id`.
+pub fn comp_read_item_store(cat: MiCatalog, meta_id: u32) -> ItemStoreData needs { marrow.WorldRead } {
+    let ih: u64 = comp_read_u64(meta_id, cat.c_item_hash)
+    let im: u32 = comp_read_u32(meta_id, cat.c_item_meta)
+    let amt: i64 = comp_read_i64_nn(meta_id, cat.c_item_amt)
+    let lk: bool = comp_read_u32(meta_id, cat.c_locked) != 0u32
+    if ih == 0u64 || (amt <= 0i64 && !lk) {
+        ItemStoreData { item_hash: 0u64, meta_id: 0u32, amount: 0i64, locked: false }
+    } else {
+        ItemStoreData { item_hash: ih, meta_id: im, amount: if amt < 0i64 { 0i64 } else { amt }, locked: lk }
+    }
+}
+
+/// Writes `ItemStoreData` onto `base_meta`.
+pub fn comp_write_item_store(base_meta: u32, d: ItemStoreData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+    if clear_if_empty && (d.item_hash == 0u64 || (d.amount <= 0i64 && !d.locked)) {
+        return component.META_ID_EMPTY
+    }
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let ih: u64 = if d.amount <= 0i64 && !d.locked { 0u64 } else { d.item_hash }
+    let amt: u64 = if d.amount <= 0i64 || ih == 0u64 { 0u64 } else { d.amount.to_u64() }
+    put_u64_key(mut p, KEY_ITEM_HASH, ih)
+    put_u32_key(mut p, KEY_ITEM_META, if ih == 0u64 { 0u32 } else { d.meta_id })
+    put_u64_key(mut p, KEY_ITEM_AMT, amt)
+    put_u32_key(mut p, KEY_LOCKED, if d.locked { 1u32 } else { 0u32 })
+    merge_patch(base_meta, p)
+}
+
+/// Writes stored EU (and optional dynamic `max_eu`) onto `base_meta`.
+pub fn comp_write_energy(base_meta: u32, eu: i64, max_eu: i64) -> u32 needs { marrow.WorldWrite } {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let c: i64 = if eu < 0i64 { 0i64 } else if max_eu > 0i64 && eu > max_eu { max_eu } else { eu }
+    put_u64_key(mut p, KEY_ENERGY, c.to_u64())
+    if max_eu >= 0i64 {
+        put_u64_key(mut p, KEY_ENERGY_MAX, max_eu.to_u64())
+    }
+    merge_patch(base_meta, p)
+}
+
+/// Writes `redstone_control_module` `low_signal` and syncs `minecraft:custom_model_data` flag 0.
+pub fn comp_write_low_signal(base_meta: u32, low: bool) -> u32 needs { marrow.WorldWrite } {
+    let snbt: str = if low {
+        "{\"minecraft:custom_model_data\":{flags:[true]}}"
+    } else {
+        "{\"minecraft:custom_model_data\":{flags:[false]}}"
+    }
+    let ms: u32 = marrow.WorldWrite.component_intern_snbt(base_meta, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    let b: u32 = if ms == META_ID_INVALID { base_meta } else { ms }
+    comp_write_u32(b, KEY_LOW_SIGNAL, if low { 1u32 } else { 0u32 })
+}
+
+/// Encodes `SavedPipeCfg` into 180 bytes.
+@budget(max_heap_allocs: 0)
+pub fn encode_saved_pipe_cfg(c: SavedPipeCfg) -> [u8; 180] {
+    let b: [u8; 180] = [0u8; 180]
+    b[0u64] = if c.valid { 1u8 } else { 0u8 }
+    b[1u64] = c.kind
+    b[2u64] = c.mode
+    b[3u64] = if c.whitelist { 1u8 } else { 0u8 }
+    wire.put_u32_le(mut b, 4u64, (c.ins_prio.to_i64() & 0xFFFF_FFFFi64).to_u32())
+    wire.put_u32_le(mut b, 8u64, (c.ext_prio.to_i64() & 0xFFFF_FFFFi64).to_u32())
+    let i: u64 = 0u64
+    while i < 21u64 {
+        wire.put_u64_le(mut b, 12u64 + i * 8u64, c.filter[i])
+        i += 1u64
+    }
+    b
+}
+
+/// Decodes `SavedPipeCfg` from 180 bytes (fails closed to empty).
+@budget(max_heap_allocs: 0)
+pub fn decode_saved_pipe_cfg(raw: [u8]) -> SavedPipeCfg {
+    if raw.len() != 180u64 || raw[0u64] != 1u8 { return SavedPipeCfg.empty() }
+    let kind: u8 = raw[1u64]
+    let mode: u8 = raw[2u64]
+    if kind > PK_FLUID || mode < PC_IN || mode > PC_IN_OUT { return SavedPipeCfg.empty() }
+    let ip_u: u32 = wire.get_u32_le(raw, 4u64)
+    let ep_u: u32 = wire.get_u32_le(raw, 8u64)
+    let ip: i32 = if ip_u >= 0x8000_0000u32 { (ip_u.to_i64() - 0x1_0000_0000i64).to_i32() } else { ip_u.to_i32() }
+    let ep: i32 = if ep_u >= 0x8000_0000u32 { (ep_u.to_i64() - 0x1_0000_0000i64).to_i32() } else { ep_u.to_i32() }
+    let flt: [u64; 21] = [0u64; 21]
+    let i: u64 = 0u64
+    while i < 21u64 {
+        flt[i] = wire.get_u64_le(raw, 12u64 + i * 8u64)
+        i += 1u64
+    }
+    SavedPipeCfg {
+        valid: true,
+        kind,
+        mode,
+        whitelist: raw[3u64] != 0u8,
+        ins_prio: std.num.clamp(ip, -128i32, 127i32),
+        ext_prio: std.num.clamp(ep, -128i32, 127i32),
+        filter: flt,
+    }
+}
+
+/// Reads `SavedPipeCfg` from a `config_card` `meta_id`.
+pub fn comp_read_saved_cfg(cat: MiCatalog, meta_id: u32) -> SavedPipeCfg needs { marrow.WorldRead } {
+    if meta_id == component.META_ID_EMPTY || meta_id == META_ID_INVALID { return SavedPipeCfg.empty() }
+    let buf: [u8; 180] = [0u8; 180]
+    let rc: i64 = marrow.WorldRead.component_read(meta_id, cat.c_saved_cfg, mut buf)
+    if rc != 180i64 { return SavedPipeCfg.empty() }
+    decode_saved_pipe_cfg(buf)
+}
+
+/// Writes `SavedPipeCfg` onto a `config_card` (clearing camouflage).
+pub fn comp_write_saved_cfg(c: SavedPipeCfg) -> u32 needs { marrow.WorldWrite } {
+    if !c.valid { return component.META_ID_EMPTY }
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let raw: [u8; 180] = encode_saved_pipe_cfg(c)
+    component.ComponentPatch.set_key(mut p, KEY_SAVED_CFG, raw)
+    merge_patch(0u32, p)
+}
+
+/// Writes a camouflage `BlockState` ID onto a `config_card` (clearing saved pipe config).
+pub fn comp_write_camouflage(state_id: u32) -> u32 needs { marrow.WorldWrite } {
+    if state_id == 0u32 { return component.META_ID_EMPTY }
+    comp_write_u32(0u32, KEY_CAMOUFLAGE, state_id)
+}

@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "gmg",
+    "rHr",
+    "CpC"
+  ],
+  "key": {
+    "g": "#c:glass_blocks",
+    "m": "modern_industrialization:motor",
+    "H": "modern_industrialization:basic_machine_hull",
+    "p": "#modern_industrialization:fluid_pipes",
+    "r": "modern_industrialization:tin_rotor",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_mixer"
+  }
+}

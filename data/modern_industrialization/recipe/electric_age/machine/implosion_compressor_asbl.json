@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "BmB",
+    "THT",
+    "BmB"
+  ],
+  "key": {
+    "m": "modern_industrialization:advanced_motor",
+    "T": "modern_industrialization:titanium_large_plate",
+    "H": "modern_industrialization:turbo_machine_hull",
+    "B": "modern_industrialization:blastproof_alloy_large_plate"
+  },
+  "result": {
+    "id": "modern_industrialization:implosion_compressor"
+  }
+}

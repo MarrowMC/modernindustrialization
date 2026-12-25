@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U"
+  ],
+  "key": {
+    "U": "modern_industrialization:advanced_item_input_hatch"
+  },
+  "result": {
+    "id": "modern_industrialization:advanced_item_output_hatch"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cwr",
+    "wmw",
+    "rwc"
+  ],
+  "key": {
+    "m": "modern_industrialization:steel_rod_magnetic",
+    "r": "#c:rods/steel",
+    "c": "modern_industrialization:tin_cable",
+    "w": "modern_industrialization:copper_wire"
+  },
+  "result": {
+    "id": "modern_industrialization:motor"
+  }
+}

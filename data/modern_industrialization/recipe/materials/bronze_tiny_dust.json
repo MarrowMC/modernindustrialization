@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "#c:tiny_dusts/copper",
+    "#c:tiny_dusts/copper",
+    "#c:tiny_dusts/copper",
+    "#c:tiny_dusts/tin"
+  ],
+  "result": {
+    "id": "modern_industrialization:bronze_tiny_dust",
+    "count": 3
+  }
+}

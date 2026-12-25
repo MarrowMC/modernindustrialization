@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bbb",
+    "LHL",
+    "bbb"
+  ],
+  "key": {
+    "b": "modern_industrialization:sodium_battery",
+    "H": "modern_industrialization:turbo_machine_hull",
+    "L": "#c:plates/battery_alloy"
+  },
+  "result": {
+    "id": "modern_industrialization:hv_storage_unit"
+  }
+}

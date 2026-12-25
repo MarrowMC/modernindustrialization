@@ -1,0 +1,28 @@
+{
+  "parent": "modern_industrialization:hv_diesel_generator",
+  "criteria": {
+    "buildMultiblock": {
+      "conditions": {
+        "tag": "modern_industrialization:large_diesel_generator"
+      },
+      "trigger": "modern_industrialization:built_multiblock"
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.modern_industrialization.large_diesel_generator.description"
+    },
+    "icon": {
+      "id": "modern_industrialization:large_diesel_generator"
+    },
+    "title": {
+      "translate": "advancements.modern_industrialization.large_diesel_generator"
+    }
+  },
+  "requirements": [
+    [
+      "buildMultiblock"
+    ]
+  ],
+  "sends_telemetry_event": true
+}

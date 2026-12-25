@@ -1,0 +1,1509 @@
+namespace modernindustrialization
+
+// Core identifiers, shared value types, cable tiers, machine/recipe/pipe
+// discriminants, direction helpers, and the parsed static `MiCatalog`.
+
+/// Marrow mod ID (matches `marrow.blood` `id` and `package.blood` `name`).
+pub const MI_MOD_ID: str = "modernindustrialization"
+/// Upstream Minecraft resource namespace (matches `assets/` and `data/`).
+pub const MI_NS: str = "modern_industrialization"
+/// Mod version string.
+pub const MI_VERSION: str = "0.0.1"
+/// Creative tab path under `MI_NS`.
+pub const MI_TAB_PATH: str = "general"
+/// Creative tab translation key.
+pub const MI_TAB_TITLE: str = "text.modern_industrialization.ModernIndustrialization"
+/// Keybind category translation key.
+pub const MI_KEY_CATEGORY: str = "key.categories.modern_industrialization.modern_industrialization"
+/// Save blob key for authoritative `MiWorld` state.
+pub const MI_SAVE_KEY: str = "modernindustrialization.world.v1"
+/// Maximum accepted save blob size (32 MiB).
+pub const MI_SAVE_MAX_BYTES: u64 = 33_554_432u64
+/// Invalid `meta_id` sentinel returned by `component_merge` / `component_intern_snbt`.
+pub const META_ID_INVALID: u32 = 0xFFFF_FFFFu32
+/// One Minecraft bucket in millibuckets.
+pub const BUCKET_MB: i64 = 1000i64
+/// `i32::MAX` as `i64` for `PortBus` and creative capacities.
+pub const MI_I32_MAX: i64 = 2_147_483_647i64
+/// Boiler EU produced per vanilla furnace burn tick (upstream `FuelBurningComponent.EU_PER_BURN_TICK`).
+pub const EU_PER_BURN_TICK: i64 = 20i64
+/// Lubricant mB consumed per efficiency tick granted (upstream `LubricantHelper.mbPerTick`).
+pub const LUBRICANT_MB_PER_TICK: i64 = 25i64
+/// Replicator UU matter cost per replicated item (100 mB, 20 ticks).
+pub const REPLICATOR_UU_MB: i64 = 100i64
+/// Replicator cycle duration in ticks.
+pub const REPLICATOR_TICKS: u32 = 20u32
+/// Water pump cycle duration in ticks (upstream `OPERATION_TICKS`).
+pub const WATER_PUMP_TICKS: u32 = 100u32
+/// Item pipe transfer interval in ticks (upstream `ItemNetwork.TICK_RATE`).
+pub const ITEM_PIPE_TICK_RATE: u64 = 60u64
+/// Fluid pipe buffer capacity per node in mB (1 bucket).
+pub const FLUID_PIPE_NODE_CAP: i64 = 1000i64
+/// Steam Mining Drill water capacity in mB.
+pub const STEAM_DRILL_MAX_WATER: u32 = 18_000u32
+/// Diesel Mining Drill and Diesel Chainsaw fuel capacity in mB.
+pub const DIESEL_TOOL_CAP_MB: i64 = 4_000i64
+/// Diesel Jetpack fuel capacity in mB.
+pub const DIESEL_JETPACK_CAP_MB: i64 = 8_000i64
+/// GraviChestPlate energy capacity in EU (`1 << 24`).
+pub const GRAVI_ENERGY_CAP: i64 = 16_777_216i64
+/// GraviChestPlate flight drain in EU/t.
+pub const GRAVI_FLIGHT_COST: i64 = 1_024i64
+/// Portable Storage Unit maximum battery count.
+pub const PSU_MAX_BATTERIES: i64 = 10_000i64
+/// Gunpowder overclock duration in ticks (120 s).
+pub const GUNPOWDER_OC_TICKS: u32 = 2_400u32
+/// Large Tank capacity per structure block in mB (64 buckets).
+pub const LARGE_TANK_MB_PER_BLOCK: i64 = 64_000i64
+
+/// Canonical face index: down (`-Y`).
+pub const DIR_DOWN: u8 = 0u8
+/// Canonical face index: up (`+Y`).
+pub const DIR_UP: u8 = 1u8
+/// Canonical face index: north (`-Z`).
+pub const DIR_NORTH: u8 = 2u8
+/// Canonical face index: south (`+Z`).
+pub const DIR_SOUTH: u8 = 3u8
+/// Canonical face index: west (`-X`).
+pub const DIR_WEST: u8 = 4u8
+/// Canonical face index: east (`+X`).
+pub const DIR_EAST: u8 = 5u8
+/// Sentinel for no direction.
+pub const DIR_NONE: u8 = 255u8
+
+/// Player inventory slot: boots.
+pub const SLOT_BOOTS: u16 = 36u16
+/// Player inventory slot: leggings.
+pub const SLOT_LEGGINGS: u16 = 37u16
+/// Player inventory slot: chestplate.
+pub const SLOT_CHESTPLATE: u16 = 38u16
+/// Player inventory slot: helmet.
+pub const SLOT_HELMET: u16 = 39u16
+/// Player inventory slot: offhand.
+pub const SLOT_OFFHAND: u16 = 40u16
+
+/// `EventContext.flags` bit 0: sneaking.
+pub const EV_SNEAKING: u32 = 1u32 << 0u32
+/// `EventContext.flags` bit 1: offhand.
+pub const EV_OFFHAND: u32 = 1u32 << 1u32
+/// `EventContext.flags` bit 2: creative mode.
+pub const EV_CREATIVE: u32 = 1u32 << 2u32
+
+/// Cable tier: Low Voltage (32 EU/t, 256 max transfer).
+pub const TIER_LV: u8 = 0u8
+/// Cable tier: Medium Voltage (128 EU/t, 1024 max transfer).
+pub const TIER_MV: u8 = 1u8
+/// Cable tier: High Voltage (1024 EU/t, 8192 max transfer).
+pub const TIER_HV: u8 = 2u8
+/// Cable tier: Extreme Voltage (8192 EU/t, 65536 max transfer).
+pub const TIER_EV: u8 = 3u8
+/// Cable tier: Superconductor (128,000,000 EU/t, 1,024,000,000 max transfer).
+pub const TIER_SV: u8 = 4u8
+
+/// Machine kind: single-block steam crafter.
+pub const MK_STEAM_CRAFTER: u8 = 0u8
+/// Machine kind: single-block electric crafter.
+pub const MK_ELEC_CRAFTER: u8 = 1u8
+/// Machine kind: single-block bronze/steel boiler.
+pub const MK_BOILER: u8 = 2u8
+/// Machine kind: bronze/steel/electric water pump.
+pub const MK_WATER_PUMP: u8 = 3u8
+/// Machine kind: LV/MV/HV steam turbine.
+pub const MK_STEAM_TURBINE: u8 = 4u8
+/// Machine kind: LV/MV/HV diesel generator.
+pub const MK_DIESEL_GEN: u8 = 5u8
+/// Machine kind: LV..SV EU storage unit.
+pub const MK_STORAGE_UNIT: u8 = 6u8
+/// Machine kind: EU transformer.
+pub const MK_TRANSFORMER: u8 = 7u8
+/// Machine kind: 27-slot configurable chest.
+pub const MK_CFG_CHEST: u8 = 8u8
+/// Machine kind: 9-slot configurable tank.
+pub const MK_CFG_TANK: u8 = 9u8
+/// Machine kind: UU-matter replicator.
+pub const MK_REPLICATOR: u8 = 10u8
+/// Machine kind: item input hatch.
+pub const MK_ITEM_IN_HATCH: u8 = 11u8
+/// Machine kind: item output hatch.
+pub const MK_ITEM_OUT_HATCH: u8 = 12u8
+/// Machine kind: fluid input hatch.
+pub const MK_FLUID_IN_HATCH: u8 = 13u8
+/// Machine kind: fluid output hatch.
+pub const MK_FLUID_OUT_HATCH: u8 = 14u8
+/// Machine kind: energy input hatch.
+pub const MK_ENERGY_IN_HATCH: u8 = 15u8
+/// Machine kind: energy output hatch.
+pub const MK_ENERGY_OUT_HATCH: u8 = 16u8
+/// Machine kind: nuclear item hatch.
+pub const MK_NUC_ITEM_HATCH: u8 = 17u8
+/// Machine kind: nuclear fluid hatch.
+pub const MK_NUC_FLUID_HATCH: u8 = 18u8
+/// Machine kind: large tank hatch.
+pub const MK_LARGE_TANK_HATCH: u8 = 19u8
+/// Machine kind: steam crafting multiblock (coke oven, SBF, steam quarry).
+pub const MK_MB_STEAM_CRAFTER: u8 = 20u8
+/// Machine kind: electric crafting multiblock.
+pub const MK_MB_ELEC_CRAFTER: u8 = 21u8
+/// Machine kind: electric blast furnace (coil-tier gated).
+pub const MK_MB_EBF: u8 = 22u8
+/// Machine kind: distillation tower (variable height).
+pub const MK_MB_DIST_TOWER: u8 = 23u8
+/// Machine kind: large steam boiler (4 variants).
+pub const MK_MB_BOILER: u8 = 24u8
+/// Machine kind: large diesel generator.
+pub const MK_MB_GEN_DIESEL: u8 = 25u8
+/// Machine kind: large steam turbine.
+pub const MK_MB_GEN_STEAM: u8 = 26u8
+/// Machine kind: plasma turbine.
+pub const MK_MB_GEN_PLASMA: u8 = 27u8
+/// Machine kind: nuclear reactor (4 sizes).
+pub const MK_MB_NUCLEAR: u8 = 28u8
+/// Machine kind: large tank (75 sizes).
+pub const MK_MB_LARGE_TANK: u8 = 29u8
+/// Machine kind: fusion reactor.
+pub const MK_MB_FUSION: u8 = 30u8
+
+/// `MachineDef.flags`: supports hull tier swap (LV..SV).
+pub const MF_HULL_SWAP: u32 = 1u32
+/// `MachineDef.flags`: has a configurable output face.
+pub const MF_HAS_OUTPUT: u32 = 2u32
+/// `MachineDef.flags`: supports item auto-extract.
+pub const MF_CAN_EXT_ITEM: u32 = 4u32
+/// `MachineDef.flags`: supports fluid auto-extract.
+pub const MF_CAN_EXT_FLUID: u32 = 8u32
+/// `MachineDef.flags`: accepts machine upgrade cards.
+pub const MF_HAS_UPGRADES: u32 = 16u32
+/// `MachineDef.flags`: accepts redstone control module.
+pub const MF_HAS_REDSTONE: u32 = 32u32
+/// `MachineDef.flags`: accepts overdrive module.
+pub const MF_HAS_OVERDRIVE: u32 = 64u32
+/// `MachineDef.flags`: high-pressure boiler.
+pub const MF_HIGH_PRESSURE: u32 = 128u32
+/// `MachineDef.flags`: bronze machine upgradeable in place with `steel_upgrade`.
+pub const MF_UPGRADES_TO_STEEL: u32 = 256u32
+/// `MachineDef.flags`: uses `output_energy` overlay on its output face.
+pub const MF_ENERGY_OUT_OV: u32 = 512u32
+/// `MachineDef.flags`: step-up transformer (1 output face, 5 input faces).
+pub const MF_STEP_UP: u32 = 1024u32
+
+/// Hatch flag: item input.
+pub const HF_ITEM_IN: u16 = 1u16 << 0u16
+/// Hatch flag: item output.
+pub const HF_ITEM_OUT: u16 = 1u16 << 1u16
+/// Hatch flag: fluid input.
+pub const HF_FLUID_IN: u16 = 1u16 << 2u16
+/// Hatch flag: fluid output.
+pub const HF_FLUID_OUT: u16 = 1u16 << 3u16
+/// Hatch flag: energy input.
+pub const HF_ENERGY_IN: u16 = 1u16 << 4u16
+/// Hatch flag: energy output.
+pub const HF_ENERGY_OUT: u16 = 1u16 << 5u16
+/// Hatch flag: nuclear item.
+pub const HF_NUC_ITEM: u16 = 1u16 << 6u16
+/// Hatch flag: nuclear fluid.
+pub const HF_NUC_FLUID: u16 = 1u16 << 7u16
+/// Hatch flag: large tank.
+pub const HF_LARGE_TANK: u16 = 1u16 << 8u16
+
+/// Recipe type count (matches `REC_TYPES` in `data_recipes.blood`).
+pub const RT_COUNT: u64 = 24u64
+/// Recipe type: assembler.
+pub const RT_ASSEMBLER: u8 = 0u8
+/// Recipe type: blast furnace.
+pub const RT_BLAST_FURNACE: u8 = 1u8
+/// Recipe type: centrifuge.
+pub const RT_CENTRIFUGE: u8 = 2u8
+/// Recipe type: chemical reactor.
+pub const RT_CHEMICAL_REACTOR: u8 = 3u8
+/// Recipe type: coke oven.
+pub const RT_COKE_OVEN: u8 = 4u8
+/// Recipe type: compressor.
+pub const RT_COMPRESSOR: u8 = 5u8
+/// Recipe type: cutting machine.
+pub const RT_CUTTING_MACHINE: u8 = 6u8
+/// Recipe type: distillation tower.
+pub const RT_DISTILLATION_TOWER: u8 = 7u8
+/// Recipe type: distillery.
+pub const RT_DISTILLERY: u8 = 8u8
+/// Recipe type: electrolyzer.
+pub const RT_ELECTROLYZER: u8 = 9u8
+/// Recipe type: furnace.
+pub const RT_FURNACE: u8 = 10u8
+/// Recipe type: fusion reactor.
+pub const RT_FUSION_REACTOR: u8 = 11u8
+/// Recipe type: heat exchanger.
+pub const RT_HEAT_EXCHANGER: u8 = 12u8
+/// Recipe type: implosion compressor.
+pub const RT_IMPLOSION_COMPRESSOR: u8 = 13u8
+/// Recipe type: macerator.
+pub const RT_MACERATOR: u8 = 14u8
+/// Recipe type: mixer.
+pub const RT_MIXER: u8 = 15u8
+/// Recipe type: oil drilling rig.
+pub const RT_OIL_DRILLING_RIG: u8 = 16u8
+/// Recipe type: packer.
+pub const RT_PACKER: u8 = 17u8
+/// Recipe type: polarizer.
+pub const RT_POLARIZER: u8 = 18u8
+/// Recipe type: pressurizer.
+pub const RT_PRESSURIZER: u8 = 19u8
+/// Recipe type: quarry.
+pub const RT_QUARRY: u8 = 20u8
+/// Recipe type: unpacker.
+pub const RT_UNPACKER: u8 = 21u8
+/// Recipe type: vacuum freezer.
+pub const RT_VACUUM_FREEZER: u8 = 22u8
+/// Recipe type: wiremill.
+pub const RT_WIREMILL: u8 = 23u8
+/// Recipe type sentinel: none.
+pub const RT_NONE: u8 = 255u8
+
+/// Pipe kind: item pipe.
+pub const PK_ITEM: u8 = 0u8
+/// Pipe kind: fluid pipe.
+pub const PK_FLUID: u8 = 1u8
+/// Pipe kind: electricity cable.
+pub const PK_CABLE: u8 = 2u8
+
+/// Pipe face connection: disconnected.
+pub const PC_NONE: u8 = 0u8
+/// Pipe face connection: connected to adjacent pipe of the same type.
+pub const PC_PIPE: u8 = 1u8
+/// Pipe face connection: insert from pipe into adjacent block.
+pub const PC_IN: u8 = 2u8
+/// Pipe face connection: extract from adjacent block into pipe.
+pub const PC_OUT: u8 = 3u8
+/// Pipe face connection: bidirectional insert and extract.
+pub const PC_IN_OUT: u8 = 4u8
+
+/// Computes `xxh64("modern_industrialization:<path>", 0)`.
+pub fn mi_hash(path: str) -> u64 {
+    prim.id_hash(MI_NS, path)
+}
+
+/// Computes `xxh64("minecraft:<path>", 0)`.
+pub fn mc_hash(path: str) -> u64 {
+    prim.id_hash("minecraft", path)
+}
+
+/// Computes `xxh64(full, 0)` for a full `"ns:path"` string.
+pub fn full_hash(full: str) -> u64 {
+    prim.id_hash_full(full)
+}
+
+/// Expands `m:` / `v:` shorthand from `data_recipes.blood` and returns its `xxh64` hash.
+pub fn short_id_hash(s: str) -> u64 {
+    if s.starts_with("m:") {
+        prim.id_hash(MI_NS, s[2u64..s.len()])
+    } else if s.starts_with("v:") {
+        prim.id_hash("minecraft", s[2u64..s.len()])
+    } else {
+        prim.id_hash_full(s)
+    }
+}
+
+/// Returns the nominal EU/t for `tier` (`TIER_LV..=TIER_SV`).
+@budget(max_heap_allocs: 0)
+pub fn tier_eu(tier: u8) -> i64 {
+    match tier {
+        0u8 => 32i64,
+        1u8 => 128i64,
+        2u8 => 1024i64,
+        3u8 => 8192i64,
+        _ => 128_000_000i64,
+    }
+}
+
+/// Returns the per-network max transfer (and per-node buffer) for `tier` (`eu * 8`).
+@budget(max_heap_allocs: 0)
+pub fn tier_max_transfer(tier: u8) -> i64 {
+    tier_eu(tier) * 8i64
+}
+
+/// Returns the short label (`LV`, `MV`, `HV`, `EV`, `SV`) for `tier`.
+pub fn tier_short(tier: u8) -> str {
+    match tier {
+        0u8 => "LV",
+        1u8 => "MV",
+        2u8 => "HV",
+        3u8 => "EV",
+        _ => "SV",
+    }
+}
+
+/// Returns the opposite canonical direction (`0..=5`).
+@budget(max_heap_allocs: 0)
+pub fn dir_opp(d: u8) -> u8 {
+    match d {
+        0u8 => 1u8,
+        1u8 => 0u8,
+        2u8 => 3u8,
+        3u8 => 2u8,
+        4u8 => 5u8,
+        5u8 => 4u8,
+        _ => DIR_NONE,
+    }
+}
+
+/// Returns the X step for direction `d`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dx(d: u8) -> i32 {
+    if d == DIR_WEST { -1i32 } else if d == DIR_EAST { 1i32 } else { 0i32 }
+}
+
+/// Returns the Y step for direction `d`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dy(d: u8) -> i32 {
+    if d == DIR_DOWN { -1i32 } else if d == DIR_UP { 1i32 } else { 0i32 }
+}
+
+/// Returns the Z step for direction `d`.
+@budget(max_heap_allocs: 0)
+pub fn dir_dz(d: u8) -> i32 {
+    if d == DIR_NORTH { -1i32 } else if d == DIR_SOUTH { 1i32 } else { 0i32 }
+}
+
+/// Returns the lowercase property name for a horizontal facing (`north` default).
+pub fn dir_name(d: u8) -> str {
+    match d {
+        0u8 => "down",
+        1u8 => "up",
+        2u8 => "north",
+        3u8 => "south",
+        4u8 => "west",
+        5u8 => "east",
+        _ => "north",
+    }
+}
+
+/// Returns `true` when `kind` is a multiblock controller (`20..=30`).
+@budget(max_heap_allocs: 0)
+pub fn mk_is_multiblock(kind: u8) -> bool {
+    kind >= MK_MB_STEAM_CRAFTER && kind <= MK_MB_FUSION
+}
+
+/// Returns `true` when `kind` is a multiblock hatch (`11..=19`).
+@budget(max_heap_allocs: 0)
+pub fn mk_is_hatch(kind: u8) -> bool {
+    kind >= MK_ITEM_IN_HATCH && kind <= MK_LARGE_TANK_HATCH
+}
+
+/// Returns the `HF_*` bit for a hatch `MachineDef.kind`, or `0`.
+@budget(max_heap_allocs: 0)
+pub fn mk_hatch_flag(kind: u8) -> u16 {
+    match kind {
+        11u8 => HF_ITEM_IN,
+        12u8 => HF_ITEM_OUT,
+        13u8 => HF_FLUID_IN,
+        14u8 => HF_FLUID_OUT,
+        15u8 => HF_ENERGY_IN,
+        16u8 => HF_ENERGY_OUT,
+        17u8 => HF_NUC_ITEM,
+        18u8 => HF_NUC_FLUID,
+        19u8 => HF_LARGE_TANK,
+        _ => 0u16,
+    }
+}
+
+/// Dimension-qualified integer block coordinate.
+@derive(Copy, Eq)
+pub struct BlockCoord {
+    /// Dimension ID (`0` Overworld, `-1` Nether, `1` End).
+    pub dim: i32
+    /// Block X coordinate.
+    pub x: i32
+    /// Block Y coordinate.
+    pub y: i32
+    /// Block Z coordinate.
+    pub z: i32
+}
+
+/// Constructs a `BlockCoord`.
+@budget(max_heap_allocs: 0)
+pub fn BlockCoord.new(dim: i32, x: i32, y: i32, z: i32) -> BlockCoord {
+    BlockCoord { dim, x, y, z }
+}
+
+/// Steps `p` one block along canonical direction `d`.
+@budget(max_heap_allocs: 0)
+pub fn coord_step(p: BlockCoord, d: u8) -> BlockCoord {
+    BlockCoord { dim: p.dim, x: p.x + dir_dx(d), y: p.y + dir_dy(d), z: p.z + dir_dz(d) }
+}
+
+/// Compact item stack preserving `meta_id`.
+@derive(Copy, Eq)
+pub struct MiStack {
+    /// Canonical `xxh64("ns:path", 0)` (`0` when empty).
+    pub item_hash: u64
+    /// Interned `MCP1` metadata ID (`0` when plain).
+    pub meta_id: u32
+    /// Stack count (`0` when empty).
+    pub count: u32
+}
+
+/// Returns an empty `MiStack`.
+@budget(max_heap_allocs: 0)
+pub fn MiStack.empty() -> MiStack {
+    MiStack { item_hash: 0u64, meta_id: 0u32, count: 0u32 }
+}
+
+/// Constructs a normalized `MiStack` (empty when `item_hash == 0` or `count == 0`).
+@budget(max_heap_allocs: 0)
+pub fn MiStack.new(item_hash: u64, meta_id: u32, count: u32) -> MiStack {
+    if item_hash == 0u64 || count == 0u32 {
+        MiStack.empty()
+    } else {
+        MiStack { item_hash, meta_id, count }
+    }
+}
+
+/// Returns `true` when `s` is empty.
+@budget(max_heap_allocs: 0)
+pub fn MiStack.is_empty(s: MiStack) -> bool {
+    s.item_hash == 0u64 || s.count == 0u32
+}
+
+/// Returns `true` when `a` and `b` share the same item and `meta_id`.
+@budget(max_heap_allocs: 0)
+pub fn stack_same(a: MiStack, b: MiStack) -> bool {
+    !a.is_empty() && a.item_hash == b.item_hash && a.meta_id == b.meta_id
+}
+
+/// Converts a Marrow `StackHandle` to `MiStack`.
+@budget(max_heap_allocs: 0)
+pub fn stack_from_handle(h: marrow.StackHandle) -> MiStack {
+    if marrow.stack_handle_is_empty(h) || h.amount <= 0i64 {
+        return MiStack.empty()
+    }
+    let cnt: u32 = if h.amount > 1_000_000i64 { 1_000_000u32 } else { h.amount.to_u32() }
+    let mid: u32 = (h.aux_val & 0xFFFF_FFFFu64).to_u32()
+    MiStack.new(h.key.bits, mid, cnt)
+}
+
+/// Converts a `MiStack` to a Marrow `StackHandle`.
+@budget(max_heap_allocs: 0)
+pub fn stack_to_handle(s: MiStack) -> marrow.StackHandle {
+    if s.is_empty() {
+        return marrow.stack_handle_empty()
+    }
+    marrow.StackHandle {
+        key: resource.key_from_bits(s.item_hash)
+        amount: s.count.to_i64()
+        aux_val: s.meta_id.to_u64()
+    }
+}
+
+/// Static specification of one MI fluid (`72` entries).
+pub struct FluidSpec {
+    /// Path under `modern_industrialization`.
+    pub path: str
+    /// Display name (English fallback for HUD/GUI).
+    pub name: str
+    /// `xxh64("modern_industrialization:<path>", 0)`.
+    pub hash: u64
+    /// `xxh64("modern_industrialization:<path>_bucket", 0)`.
+    pub bucket_hash: u64
+    /// 24-bit RGB color (`0x00RRGGBB`).
+    pub rgb: u32
+    /// Alpha opacity (`180..=255`).
+    pub opacity: u8
+    /// Whether the fluid is gaseous (`density = -1000`).
+    pub is_gas: bool
+    /// Texture style (`0`=water, `1`=steam, `2`=plasma, `3`=lava).
+    pub tex_kind: u8
+    /// Diesel/boiler fuel value in EU/mB (`0` if not a fuel).
+    pub eu_per_mb: i64
+}
+
+/// Static specification of one MI pipe or cable item (`44` entries).
+pub struct PipeSpec {
+    /// Path under `modern_industrialization`.
+    pub path: str
+    /// Canonical item hash.
+    pub hash: u64
+    /// `PK_ITEM`, `PK_FLUID`, or `PK_CABLE`.
+    pub kind: u8
+    /// 24-bit RGB tint.
+    pub rgb: u32
+    /// `TIER_LV..=TIER_SV` (for `PK_CABLE`).
+    pub tier: u8
+}
+
+/// Static specification of one MI machine block (`108` entries).
+pub struct MachineDef {
+    /// Path under `modern_industrialization`.
+    pub path: str
+    /// English display title.
+    pub name: str
+    /// Canonical block/item hash.
+    pub hash: u64
+    /// `MK_*` discriminant.
+    pub kind: u8
+    /// Base tier (`0..=4`).
+    pub tier: u8
+    /// `RT_*` recipe type (`RT_NONE` when non-crafting).
+    pub rec_type: u8
+    /// Item input slot count (or IO slots for `MK_CFG_CHEST`).
+    pub ii: u8
+    /// Item output slot count.
+    pub io: u8
+    /// Fluid input slot count (includes steam slot for steam crafters).
+    pub fi: u8
+    /// Fluid output slot count.
+    pub fo: u8
+    /// Per-slot fluid capacity in mB.
+    pub fcap_mb: i64
+    /// Base recipe EU/t (or transformer `from_tier`).
+    pub base_eu: i64
+    /// Max EU/t (or transformer `to_tier`, or water pump multiplier).
+    pub max_eu: i64
+    /// Internal EU capacity.
+    pub eu_cap: i64
+    /// `MF_*` flag bitmask.
+    pub flags: u32
+    /// GUI background height in logical pixels.
+    pub bg_h: u16
+    /// Progress bar X.
+    pub pb_x: u16
+    /// Progress bar Y.
+    pub pb_y: u16
+    /// Energy bar X.
+    pub eb_x: u16
+    /// Energy bar Y.
+    pub eb_y: u16
+    /// Efficiency/temperature bar X.
+    pub eff_x: u16
+    /// Efficiency/temperature bar Y.
+    pub eff_y: u16
+}
+
+/// Static specification of one tank or barrel block (`8` tanks + `8` barrels).
+@derive(Copy, Eq)
+pub struct StorageSpec {
+    /// Canonical block/item hash.
+    pub hash: u64
+    /// `true` for tank (fluid, `cap` in mB), `false` for barrel (item, `cap` in stacks).
+    pub is_tank: bool
+    /// `true` for creative infinite tank/barrel.
+    pub creative: bool
+    /// Capacity in mB (tank) or stacks (barrel).
+    pub cap: i64
+    /// Tier index (`0..=7`).
+    pub tier_idx: u8
+}
+
+/// Static specification of one nuclear component item (`20` entries).
+@derive(Copy, Eq)
+pub struct NuclearItemSpec {
+    /// Canonical item hash.
+    pub hash: u64
+    /// `0` = fuel rod, `1` = absorbable, `2` = passive heat exchanger.
+    pub kind: u8
+    /// Rod multiplicity (`1`, `2`, `4`, or `0`).
+    pub size: u8
+    /// Maximum safe temperature (C).
+    pub max_temp: i32
+    /// Heat conduction delta (added to `BASE_HEAT_CONDUCTION = 0.01`).
+    pub heat_cond: f64
+    /// Fast-to-thermal slowing probability on scatter.
+    pub slow_prob: f64
+    /// Total thermal-neutron interaction probability.
+    pub thermal_prob: f64
+    /// Total fast-neutron interaction probability.
+    pub fast_prob: f64
+    /// Relative absorption probability for thermal neutrons.
+    pub thermal_abs_rel: f64
+    /// Relative absorption probability for fast neutrons.
+    pub fast_abs_rel: f64
+    /// Maximum disintegrations (`0` for passive).
+    pub desint_max: i32
+    /// Lower efficiency-rolloff temperature (C).
+    pub temp_lo: i32
+    /// Upper efficiency-rolloff temperature (C).
+    pub temp_hi: i32
+    /// Neutron multiplication factor.
+    pub mult: f64
+    /// Direct EU per disintegration.
+    pub direct_eu: i32
+    /// Total EU per disintegration.
+    pub total_eu: i32
+    /// Depleted rod item hash (`0` if none).
+    pub depleted_hash: u64
+}
+
+/// Static specification of one MI ore generator (`10` stone+deepslate pairs = `20` features).
+pub struct OreGenSpec {
+    /// Stone ore path.
+    pub stone_path: str
+    /// Deepslate ore path.
+    pub ds_path: str
+    /// Stone ore hash.
+    pub stone_hash: u64
+    /// Deepslate ore hash.
+    pub ds_hash: u64
+    /// Veins per chunk.
+    pub count: u32
+    /// Vein size.
+    pub size: u32
+    /// Maximum inclusive Y (minimum is `-64`).
+    pub max_y: i32
+}
+
+/// Precomputed catalog of all MI IDs, fluids, pipes, machines, storage blocks, and nuclear specs.
+pub struct MiCatalog {
+    /// All 72 MI fluids.
+    pub fluids: Vec<FluidSpec>
+    /// All 44 MI pipes and cables.
+    pub pipes: Vec<PipeSpec>
+    /// All 108 MI machines.
+    pub machines: Vec<MachineDef>
+    /// All 16 tanks and barrels (0..8 tanks, 8..16 barrels).
+    pub storages: Vec<StorageSpec>
+    /// All 20 nuclear component items.
+    pub nuclear: Vec<NuclearItemSpec>
+    /// All 10 ore-gen pairs.
+    pub ores: Vec<OreGenSpec>
+    /// 13 items with better-yield assembler tooltip.
+    pub assembler_tips: Vec<u64>
+    /// Lookup: item/block hash -> full `"ns:path"` string for MI items (used by `ItemView`).
+    pub item_names: Map<u64, str>
+    /// Lookup: block hash -> machine index.
+    pub mach_by_hash: Map<u64, u32>
+    /// Lookup: item hash -> pipe index.
+    pub pipe_by_hash: Map<u64, u32>
+    /// Lookup: fluid hash -> fluid index.
+    pub fluid_by_hash: Map<u64, u32>
+    /// Lookup: bucket hash -> fluid index.
+    pub fluid_by_bucket: Map<u64, u32>
+    /// Lookup: item hash -> furnace burn ticks (MI + vanilla).
+    pub fuels: Map<u64, u32>
+    /// Frequently used hashes.
+    pub h_pipe: u64
+    /// `forge_hammer` hash.
+    pub h_forge_hammer: u64
+    /// `trash_can` hash.
+    pub h_trash_can: u64
+    /// `creative_storage_unit` hash.
+    pub h_creative_su: u64
+    /// `wrench` hash.
+    pub h_wrench: u64
+    /// `steel_upgrade` hash.
+    pub h_steel_upgrade: u64
+    /// `config_card` hash.
+    pub h_config_card: u64
+    /// `redstone_control_module` hash.
+    pub h_rs_module: u64
+    /// `overdrive_module` hash.
+    pub h_overdrive: u64
+    /// `guidebook` hash.
+    pub h_guidebook: u64
+    /// `wax` hash.
+    pub h_wax: u64
+    /// `steam_mining_drill` hash.
+    pub h_steam_drill: u64
+    /// `diesel_mining_drill` hash.
+    pub h_diesel_drill: u64
+    /// `diesel_chainsaw` hash.
+    pub h_diesel_chainsaw: u64
+    /// `diesel_jetpack` hash.
+    pub h_diesel_jetpack: u64
+    /// `gravichestplate` hash.
+    pub h_gravichestplate: u64
+    /// `portable_storage_unit` hash.
+    pub h_psu: u64
+    /// `rubber_helmet` hash.
+    pub h_rubber_helmet: u64
+    /// `rubber_boots` hash.
+    pub h_rubber_boots: u64
+    /// `quantum_sword` hash.
+    pub h_quantum_sword: u64
+    /// `quantum_helmet` hash.
+    pub h_quantum_helmet: u64
+    /// `quantum_chestplate` hash.
+    pub h_quantum_chest: u64
+    /// `quantum_leggings` hash.
+    pub h_quantum_legs: u64
+    /// `quantum_boots` hash.
+    pub h_quantum_boots: u64
+    /// `iron/steel/diamond/netherite_hammer` hashes.
+    pub h_hammers: [u64; 4]
+    /// `basic/advanced/turbo/highly_advanced/quantum_upgrade` hashes.
+    pub h_upgrades: [u64; 5]
+    /// `motor/large_motor/advanced_motor/large_advanced_motor` hashes.
+    pub h_motors: [u64; 4]
+    /// `advanced/turbo/highly_advanced/quantum_machine_hull` hashes (MV..SV).
+    pub h_hulls: [u64; 4]
+    /// `redstone/silicon/sodium/cadmium/plutonium_battery` hashes (LV..SV).
+    pub h_batteries: [u64; 5]
+    /// `minecraft:water` hash.
+    pub h_water: u64
+    /// `minecraft:lava` hash.
+    pub h_lava: u64
+    /// `minecraft:bucket` hash.
+    pub h_bucket: u64
+    /// `minecraft:water_bucket` hash.
+    pub h_water_bucket: u64
+    /// `minecraft:lava_bucket` hash.
+    pub h_lava_bucket: u64
+    /// `minecraft:gunpowder` hash.
+    pub h_gunpowder: u64
+    /// `modern_industrialization:steam` hash.
+    pub h_steam: u64
+    /// `modern_industrialization:heavy_water` hash.
+    pub h_heavy_water: u64
+    /// `modern_industrialization:heavy_water_steam` hash.
+    pub h_heavy_water_steam: u64
+    /// `modern_industrialization:high_pressure_water` hash.
+    pub h_hp_water: u64
+    /// `modern_industrialization:high_pressure_steam` hash.
+    pub h_hp_steam: u64
+    /// `modern_industrialization:high_pressure_heavy_water` hash.
+    pub h_hp_heavy_water: u64
+    /// `modern_industrialization:high_pressure_heavy_water_steam` hash.
+    pub h_hp_heavy_water_steam: u64
+    /// `modern_industrialization:deuterium` hash.
+    pub h_deuterium: u64
+    /// `modern_industrialization:tritium` hash.
+    pub h_tritium: u64
+    /// `modern_industrialization:helium_plasma` hash.
+    pub h_helium_plasma: u64
+    /// `modern_industrialization:lubricant` hash.
+    pub h_lubricant: u64
+    /// `modern_industrialization:uu_matter` hash.
+    pub h_uu_matter: u64
+    /// `modern_industrialization:creosote` hash.
+    pub h_creosote: u64
+    /// `minecraft:fly_into_wall` damage-type hash.
+    pub h_dmg_fly_wall: u64
+    /// `minecraft:fall` damage-type hash.
+    pub h_dmg_fall: u64
+    /// Keybind hash: `toggle_flight`.
+    pub kb_toggle_flight: u64
+    /// Keybind hash: `toggle_3x3`.
+    pub kb_toggle_3x3: u64
+    /// Criterion trigger hashes.
+    pub tr_logged_in: u64
+    /// Criterion trigger: `used_steel_upgrade`.
+    pub tr_steel_upgrade: u64
+    /// Criterion trigger: `built_multiblock`.
+    pub tr_built_mb: u64
+    /// Criterion trigger: `overlapping_recipes`.
+    pub tr_overlap: u64
+    /// Network channel hashes.
+    pub chan_c2s: u64
+    /// Server-to-client network channel hash.
+    pub chan_s2c: u64
+    /// Component key hashes (matches `components.blood`).
+    pub c_activated: u64
+    /// `MCP1` key hash: `camouflage`.
+    pub c_camouflage: u64
+    /// `MCP1` key hash: `energy`.
+    pub c_energy: u64
+    /// `MCP1` key hash: `energy_max`.
+    pub c_energy_max: u64
+    /// `MCP1` key hash: `low_signal`.
+    pub c_low_signal: u64
+    /// `MCP1` key hash: `remaining_disintegrations`.
+    pub c_rem_desint: u64
+    /// `MCP1` key hash: `saved_config`.
+    pub c_saved_cfg: u64
+    /// `MCP1` key hash: `silk_touch`.
+    pub c_silk_touch: u64
+    /// `MCP1` key hash: `steam_drill_fuel`.
+    pub c_drill_fuel: u64
+    /// `MCP1` key hash: `water`.
+    pub c_water: u64
+    /// `MCP1` key hash: `fluid_hash`.
+    pub c_fluid_hash: u64
+    /// `MCP1` key hash: `fluid_amount`.
+    pub c_fluid_amt: u64
+    /// `MCP1` key hash: `fluid_color`.
+    pub c_fluid_col: u64
+    /// `MCP1` key hash: `item_hash`.
+    pub c_item_hash: u64
+    /// `MCP1` key hash: `item_meta`.
+    pub c_item_meta: u64
+    /// `MCP1` key hash: `item_amount`.
+    pub c_item_amt: u64
+    /// `MCP1` key hash: `locked`.
+    pub c_locked: u64
+    /// `c:tools/wrench` tag hash.
+    pub tag_wrench: u64
+    /// `modern_industrialization:replicator_blacklist` tag hash.
+    pub tag_repl_blacklist: u64
+    /// `c:glass_blocks` tag hash.
+    pub tag_glass_blocks: u64
+    /// `c:creosote` fluid tag hash.
+    pub tag_creosote: u64
+}
+
+priv fn parse_u64_s(s: str) -> u64 { std.num.parse_u64(s) ?? 0u64 }
+priv fn parse_i64_s(s: str) -> i64 { std.num.parse_i64(s) ?? 0i64 }
+priv fn parse_f64_s(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0f64 }
+
+priv fn reg_name(mut m: Map<u64, str>, path: str) {
+    let full: str = "modern_industrialization:${path}"
+    let h: u64 = prim.id_hash_full(full)
+    let _ = m.insert(h, move full)
+}
+
+/// Returns the tank/barrel path for index `0..16` (`0..8` tanks, `8..16` barrels).
+pub fn storage_path(idx: u64) -> str {
+    match idx {
+        0u64 => "iron_tank",
+        1u64 => "bronze_tank",
+        2u64 => "steel_tank",
+        3u64 => "aluminum_tank",
+        4u64 => "stainless_steel_tank",
+        5u64 => "titanium_tank",
+        6u64 => "quantum_tank",
+        7u64 => "creative_tank",
+        8u64 => "iron_barrel",
+        9u64 => "bronze_barrel",
+        10u64 => "steel_barrel",
+        11u64 => "aluminum_barrel",
+        12u64 => "stainless_steel_barrel",
+        13u64 => "titanium_barrel",
+        14u64 => "quantum_barrel",
+        _ => "creative_barrel",
+    }
+}
+
+/// Returns the tank capacity in mB (`0..8`) or barrel capacity in stacks (`8..16`).
+@budget(max_heap_allocs: 0)
+pub fn storage_cap_raw(idx: u64) -> i64 {
+    match idx {
+        0u64 => 1_000i64,
+        1u64 => 4_000i64,
+        2u64 => 16_000i64,
+        3u64 => 64_000i64,
+        4u64 => 256_000i64,
+        5u64 => 1_024_000i64,
+        6u64 => 2_147_483_647_000i64,
+        7u64 => MI_I32_MAX,
+        8u64 => 1i64,
+        9u64 => 32i64,
+        10u64 => 128i64,
+        11u64 => 512i64,
+        12u64 => 2_048i64,
+        13u64 => 8_192i64,
+        14u64 => 2_147_483_647i64,
+        _ => MI_I32_MAX,
+    }
+}
+
+/// Returns the MI furnace-fuel burn ticks for a `modern_industrialization:<path>` item (`0` if not a fuel).
+pub fn mi_item_fuel_ticks(path: str) -> u32 {
+    if path == "coal_dust" || path == "coal_crushed_dust" || path == "lignite_coal" || path == "lignite_coal_crushed_dust" || path == "lignite_coal_dust" {
+        1600u32
+    } else if path == "coal_tiny_dust" || path == "lignite_coal_tiny_dust" {
+        160u32
+    } else if path == "carbon_dust" || path == "coke" || path == "coke_dust" {
+        6400u32
+    } else if path == "carbon_tiny_dust" {
+        640u32
+    } else if path == "coke_block" {
+        57600u32
+    } else if path == "lignite_coal_block" {
+        16000u32
+    } else if path == "guidebook" {
+        300u32
+    } else {
+        0u32
+    }
+}
+
+/// Builds the full `MiCatalog` once at mod initialization.
+pub fn build_catalog() -> MiCatalog {
+    let fluids: Vec<FluidSpec> = Vec.with_capacity<FluidSpec>(72u64)
+    let fluid_by_hash: Map<u64, u32> = Map.new<u64, u32>()
+    let fluid_by_bucket: Map<u64, u32> = Map.new<u64, u32>()
+    let item_names: Map<u64, str> = Map.new<u64, str>()
+
+    let ci: u64 = 0u64
+    while ci < MI_FLUID_DATA_CHUNKS {
+        let lines: Vec<str> = mi_fluid_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 7u64 {
+                    let id: str = p[0u64].clone()
+                    let h: u64 = mi_hash(id)
+                    let bp: str = "${id}_bucket"
+                    let bh: u64 = mi_hash(bp)
+                    reg_name(mut item_names, bp)
+                    let idx: u32 = fluids.len().to_u32()
+                    let _ = fluid_by_hash.insert(h, idx)
+                    let _ = fluid_by_bucket.insert(bh, idx)
+                    fluids.push(FluidSpec {
+                        path: move id,
+                        name: p[6u64].clone(),
+                        hash: h,
+                        bucket_hash: bh,
+                        rgb: parse_u64_s(p[1u64]).to_u32(),
+                        opacity: parse_u64_s(p[2u64]).to_u8(),
+                        is_gas: p[3u64] == "1",
+                        tex_kind: parse_u64_s(p[4u64]).to_u8(),
+                        eu_per_mb: parse_i64_s(p[5u64]),
+                    })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    let pipes: Vec<PipeSpec> = Vec.with_capacity<PipeSpec>(44u64)
+    let pipe_by_hash: Map<u64, u32> = Map.new<u64, u32>()
+    ci = 0u64
+    while ci < MI_PIPE_DATA_CHUNKS {
+        let lines: Vec<str> = mi_pipe_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 4u64 {
+                    let id: str = p[0u64].clone()
+                    let h: u64 = mi_hash(id)
+                    reg_name(mut item_names, id)
+                    let idx: u32 = pipes.len().to_u32()
+                    let _ = pipe_by_hash.insert(h, idx)
+                    pipes.push(PipeSpec {
+                        path: move id,
+                        hash: h,
+                        kind: parse_u64_s(p[1u64]).to_u8(),
+                        rgb: parse_u64_s(p[2u64]).to_u32(),
+                        tier: parse_u64_s(p[3u64]).to_u8(),
+                    })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    let machines: Vec<MachineDef> = Vec.with_capacity<MachineDef>(108u64)
+    let mach_by_hash: Map<u64, u32> = Map.new<u64, u32>()
+    ci = 0u64
+    while ci < MI_MACHINE_DATA_CHUNKS {
+        let lines: Vec<str> = mi_machine_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 21u64 {
+                    let id: str = p[0u64].clone()
+                    let h: u64 = mi_hash(id)
+                    reg_name(mut item_names, id)
+                    let idx: u32 = machines.len().to_u32()
+                    let _ = mach_by_hash.insert(h, idx)
+                    machines.push(MachineDef {
+                        path: move id,
+                        name: p[20u64].clone(),
+                        hash: h,
+                        kind: parse_u64_s(p[1u64]).to_u8(),
+                        tier: parse_u64_s(p[2u64]).to_u8(),
+                        rec_type: parse_u64_s(p[3u64]).to_u8(),
+                        ii: parse_u64_s(p[4u64]).to_u8(),
+                        io: parse_u64_s(p[5u64]).to_u8(),
+                        fi: parse_u64_s(p[6u64]).to_u8(),
+                        fo: parse_u64_s(p[7u64]).to_u8(),
+                        fcap_mb: parse_i64_s(p[8u64]),
+                        base_eu: parse_i64_s(p[9u64]),
+                        max_eu: parse_i64_s(p[10u64]),
+                        eu_cap: parse_i64_s(p[11u64]),
+                        flags: parse_u64_s(p[12u64]).to_u32(),
+                        bg_h: parse_u64_s(p[13u64]).to_u16(),
+                        pb_x: parse_u64_s(p[14u64]).to_u16(),
+                        pb_y: parse_u64_s(p[15u64]).to_u16(),
+                        eb_x: parse_u64_s(p[16u64]).to_u16(),
+                        eb_y: parse_u64_s(p[17u64]).to_u16(),
+                        eff_x: parse_u64_s(p[18u64]).to_u16(),
+                        eff_y: parse_u64_s(p[19u64]).to_u16(),
+                    })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    let storages: Vec<StorageSpec> = Vec.with_capacity<StorageSpec>(16u64)
+    let si: u64 = 0u64
+    while si < 16u64 {
+        let sp: str = storage_path(si)
+        reg_name(mut item_names, sp)
+        storages.push(StorageSpec {
+            hash: mi_hash(sp),
+            is_tank: si < 8u64,
+            creative: si == 7u64 || si == 15u64,
+            cap: storage_cap_raw(si),
+            tier_idx: (si % 8u64).to_u8(),
+        })
+        si += 1u64
+    }
+
+    let nuclear: Vec<NuclearItemSpec> = Vec.with_capacity<NuclearItemSpec>(20u64)
+    ci = 0u64
+    while ci < MI_NUCLEAR_ITEM_DATA_CHUNKS {
+        let lines: Vec<str> = mi_nuclear_item_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let line: str = lines[li].clone()
+            if !line.is_empty() {
+                let p: Vec<str> = line.split("|")
+                if p.len() >= 17u64 {
+                    let dep: u64 = if p[16u64].is_empty() { 0u64 } else { mi_hash(p[16u64]) }
+                    nuclear.push(NuclearItemSpec {
+                        hash: mi_hash(p[0u64]),
+                        kind: parse_u64_s(p[1u64]).to_u8(),
+                        size: parse_u64_s(p[15u64]).to_u8(),
+                        max_temp: parse_i64_s(p[2u64]).to_i32(),
+                        heat_cond: parse_f64_s(p[3u64]),
+                        slow_prob: parse_f64_s(p[4u64]),
+                        thermal_prob: parse_f64_s(p[5u64]),
+                        fast_prob: parse_f64_s(p[6u64]),
+                        thermal_abs_rel: parse_f64_s(p[7u64]),
+                        fast_abs_rel: parse_f64_s(p[8u64]),
+                        desint_max: parse_i64_s(p[9u64]).to_i32(),
+                        temp_lo: parse_i64_s(p[10u64]).to_i32(),
+                        temp_hi: parse_i64_s(p[11u64]).to_i32(),
+                        mult: parse_f64_s(p[12u64]),
+                        direct_eu: parse_i64_s(p[13u64]).to_i32(),
+                        total_eu: parse_i64_s(p[14u64]).to_i32(),
+                        depleted_hash: dep,
+                    })
+                }
+            }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // Register static block and plain item names for ItemView lookup
+    ci = 0u64
+    while ci < MI_STATIC_BLOCK_DATA_CHUNKS {
+        let lines: Vec<str> = mi_static_block_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            let p: Vec<str> = lines[li].split("|")
+            if p.len() >= 1u64 && !p[0u64].is_empty() { reg_name(mut item_names, p[0u64]) }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+    ci = 0u64
+    while ci < MI_PLAIN_ITEM_DATA_CHUNKS {
+        let lines: Vec<str> = mi_plain_item_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            if !lines[li].is_empty() { reg_name(mut item_names, lines[li]) }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+    let specials: [str; 37] = [
+        "forge_hammer", "trash_can", "creative_storage_unit",
+        "iron_hammer", "steel_hammer", "diamond_hammer", "netherite_hammer",
+        "packer_block_template", "packer_double_ingot_template", "air_intake",
+        "quantum_circuit_board", "quantum_circuit", "qubit", "singularity",
+        "turbo_upgrade", "highly_advanced_upgrade", "quantum_upgrade",
+        "redstone_control_module", "wrench", "steel_upgrade", "config_card", "wax", "guidebook",
+        "steam_mining_drill", "diesel_mining_drill", "diesel_chainsaw", "portable_storage_unit",
+        "rubber_helmet", "rubber_boots", "diesel_jetpack", "gravichestplate",
+        "quantum_sword", "quantum_helmet", "quantum_chestplate", "quantum_leggings", "quantum_boots",
+        "mixed_ingot_iridium",
+    ]
+    let spi: u64 = 0u64
+    while spi < 37u64 {
+        reg_name(mut item_names, specials[spi])
+        spi += 1u64
+    }
+
+    let ores: Vec<OreGenSpec> = Vec.with_capacity<OreGenSpec>(10u64)
+    let ore_defs: [(str, u32, u32, i32); 10] = [
+        ("antimony", 20u32, 5u32, 64i32),
+        ("bauxite", 24u32, 7u32, 32i32),
+        ("lead", 32u32, 8u32, 64i32),
+        ("lignite_coal", 25u32, 17u32, 256i32),
+        ("monazite", 2u32, 3u32, 24i32),
+        ("nickel", 14u32, 6u32, 64i32),
+        ("salt", 6u32, 6u32, 64i32),
+        ("tin", 16u32, 9u32, 64i32),
+        ("tungsten", 6u32, 5u32, 20i32),
+        ("uranium", 8u32, 5u32, 16i32),
+    ]
+    let oi: u64 = 0u64
+    while oi < 10u64 {
+        let (nm, cnt, sz, my) = ore_defs[oi]
+        let sp: str = "${nm}_ore"
+        let dp: str = "deepslate_${nm}_ore"
+        let sh: u64 = mi_hash(sp)
+        let dh: u64 = mi_hash(dp)
+        ores.push(OreGenSpec { stone_path: move sp, ds_path: move dp, stone_hash: sh, ds_hash: dh, count: cnt, size: sz, max_y: my })
+        oi += 1u64
+    }
+
+    let assembler_tips: Vec<u64> = Vec.new<u64>()
+    ci = 0u64
+    while ci < MI_ASSEMBLER_TIP_DATA_CHUNKS {
+        let lines: Vec<str> = mi_assembler_tip_data_chunk(ci).lines()
+        let li: u64 = 0u64
+        while li < lines.len() {
+            if !lines[li].is_empty() { assembler_tips.push(mi_hash(lines[li])) }
+            li += 1u64
+        }
+        ci += 1u64
+    }
+
+    // Furnace fuels (14 MI + core vanilla fuels; dynamic cross-mod COOKING_FUEL tracked in GAP-MA-04)
+    let fuels: Map<u64, u32> = Map.new<u64, u32>()
+    let mi_fuels: [str; 14] = [
+        "coal_dust", "carbon_dust", "carbon_tiny_dust", "coal_crushed_dust", "coal_tiny_dust",
+        "coke", "coke_block", "coke_dust", "guidebook",
+        "lignite_coal", "lignite_coal_block", "lignite_coal_crushed_dust", "lignite_coal_dust", "lignite_coal_tiny_dust",
+    ]
+    let fi: u64 = 0u64
+    while fi < 14u64 {
+        let _ = fuels.insert(mi_hash(mi_fuels[fi]), mi_item_fuel_ticks(mi_fuels[fi]))
+        fi += 1u64
+    }
+    let mc_fuels: [(str, u32); 24] = [
+        ("coal", 1600u32), ("charcoal", 1600u32), ("coal_block", 16000u32),
+        ("lava_bucket", 20000u32), ("blaze_rod", 2400u32), ("dried_kelp_block", 4000u32),
+        ("stick", 100u32), ("bamboo", 50u32), ("bamboo_block", 300u32), ("scaffolding", 50u32),
+        ("oak_planks", 300u32), ("spruce_planks", 300u32), ("birch_planks", 300u32), ("jungle_planks", 300u32),
+        ("acacia_planks", 300u32), ("dark_oak_planks", 300u32), ("mangrove_planks", 300u32), ("cherry_planks", 300u32),
+        ("oak_log", 300u32), ("spruce_log", 300u32), ("birch_log", 300u32), ("jungle_log", 300u32),
+        ("acacia_log", 300u32), ("dark_oak_log", 300u32),
+    ]
+    fi = 0u64
+    while fi < 24u64 {
+        let (fnm, ft) = mc_fuels[fi]
+        let _ = fuels.insert(mc_hash(fnm), ft)
+        fi += 1u64
+    }
+
+    MiCatalog {
+        fluids: move fluids,
+        pipes: move pipes,
+        machines: move machines,
+        storages: move storages,
+        nuclear: move nuclear,
+        ores: move ores,
+        assembler_tips: move assembler_tips,
+        item_names: move item_names,
+        mach_by_hash: move mach_by_hash,
+        pipe_by_hash: move pipe_by_hash,
+        fluid_by_hash: move fluid_by_hash,
+        fluid_by_bucket: move fluid_by_bucket,
+        fuels: move fuels,
+        h_pipe: mi_hash("pipe"),
+        h_forge_hammer: mi_hash("forge_hammer"),
+        h_trash_can: mi_hash("trash_can"),
+        h_creative_su: mi_hash("creative_storage_unit"),
+        h_wrench: mi_hash("wrench"),
+        h_steel_upgrade: mi_hash("steel_upgrade"),
+        h_config_card: mi_hash("config_card"),
+        h_rs_module: mi_hash("redstone_control_module"),
+        h_overdrive: mi_hash("overdrive_module"),
+        h_guidebook: mi_hash("guidebook"),
+        h_wax: mi_hash("wax"),
+        h_steam_drill: mi_hash("steam_mining_drill"),
+        h_diesel_drill: mi_hash("diesel_mining_drill"),
+        h_diesel_chainsaw: mi_hash("diesel_chainsaw"),
+        h_diesel_jetpack: mi_hash("diesel_jetpack"),
+        h_gravichestplate: mi_hash("gravichestplate"),
+        h_psu: mi_hash("portable_storage_unit"),
+        h_rubber_helmet: mi_hash("rubber_helmet"),
+        h_rubber_boots: mi_hash("rubber_boots"),
+        h_quantum_sword: mi_hash("quantum_sword"),
+        h_quantum_helmet: mi_hash("quantum_helmet"),
+        h_quantum_chest: mi_hash("quantum_chestplate"),
+        h_quantum_legs: mi_hash("quantum_leggings"),
+        h_quantum_boots: mi_hash("quantum_boots"),
+        h_hammers: [mi_hash("iron_hammer"), mi_hash("steel_hammer"), mi_hash("diamond_hammer"), mi_hash("netherite_hammer")],
+        h_upgrades: [mi_hash("basic_upgrade"), mi_hash("advanced_upgrade"), mi_hash("turbo_upgrade"), mi_hash("highly_advanced_upgrade"), mi_hash("quantum_upgrade")],
+        h_motors: [mi_hash("motor"), mi_hash("large_motor"), mi_hash("advanced_motor"), mi_hash("large_advanced_motor")],
+        h_hulls: [mi_hash("advanced_machine_hull"), mi_hash("turbo_machine_hull"), mi_hash("highly_advanced_machine_hull"), mi_hash("quantum_machine_hull")],
+        h_batteries: [mi_hash("redstone_battery"), mi_hash("silicon_battery"), mi_hash("sodium_battery"), mi_hash("cadmium_battery"), mi_hash("plutonium_battery")],
+        h_water: mc_hash("water"),
+        h_lava: mc_hash("lava"),
+        h_bucket: mc_hash("bucket"),
+        h_water_bucket: mc_hash("water_bucket"),
+        h_lava_bucket: mc_hash("lava_bucket"),
+        h_gunpowder: mc_hash("gunpowder"),
+        h_steam: mi_hash("steam"),
+        h_heavy_water: mi_hash("heavy_water"),
+        h_heavy_water_steam: mi_hash("heavy_water_steam"),
+        h_hp_water: mi_hash("high_pressure_water"),
+        h_hp_steam: mi_hash("high_pressure_steam"),
+        h_hp_heavy_water: mi_hash("high_pressure_heavy_water"),
+        h_hp_heavy_water_steam: mi_hash("high_pressure_heavy_water_steam"),
+        h_deuterium: mi_hash("deuterium"),
+        h_tritium: mi_hash("tritium"),
+        h_helium_plasma: mi_hash("helium_plasma"),
+        h_lubricant: mi_hash("lubricant"),
+        h_uu_matter: mi_hash("uu_matter"),
+        h_creosote: mi_hash("creosote"),
+        h_dmg_fly_wall: mc_hash("fly_into_wall"),
+        h_dmg_fall: mc_hash("fall"),
+        kb_toggle_flight: mi_hash("toggle_flight"),
+        kb_toggle_3x3: mi_hash("toggle_3x3"),
+        tr_logged_in: mi_hash("player_logged_in"),
+        tr_steel_upgrade: mi_hash("used_steel_upgrade"),
+        tr_built_mb: mi_hash("built_multiblock"),
+        tr_overlap: mi_hash("overlapping_recipes"),
+        chan_c2s: full_hash("modern_industrialization:c2s"),
+        chan_s2c: full_hash("modern_industrialization:s2c"),
+        c_activated: full_hash(KEY_ACTIVATED),
+        c_camouflage: full_hash(KEY_CAMOUFLAGE),
+        c_energy: full_hash(KEY_ENERGY),
+        c_energy_max: full_hash(KEY_ENERGY_MAX),
+        c_low_signal: full_hash(KEY_LOW_SIGNAL),
+        c_rem_desint: full_hash(KEY_REM_DESINT),
+        c_saved_cfg: full_hash(KEY_SAVED_CFG),
+        c_silk_touch: full_hash(KEY_SILK_TOUCH),
+        c_drill_fuel: full_hash(KEY_DRILL_FUEL),
+        c_water: full_hash(KEY_WATER),
+        c_fluid_hash: full_hash(KEY_FLUID_HASH),
+        c_fluid_amt: full_hash(KEY_FLUID_AMT),
+        c_fluid_col: full_hash(KEY_FLUID_COL),
+        c_item_hash: full_hash(KEY_ITEM_HASH),
+        c_item_meta: full_hash(KEY_ITEM_META),
+        c_item_amt: full_hash(KEY_ITEM_AMT),
+        c_locked: full_hash(KEY_LOCKED),
+        tag_wrench: full_hash("c:tools/wrench"),
+        tag_repl_blacklist: mi_hash("replicator_blacklist"),
+        tag_glass_blocks: full_hash("c:glass_blocks"),
+        tag_creosote: full_hash("c:creosote"),
+    }
+}
+
+/// Looks up a machine definition index by block hash.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_machine(cat: MiCatalog, h: u64) -> Option<u32> {
+    if h == 0u64 { .None } else { cat.mach_by_hash.lookup(h) }
+}
+
+/// Looks up a pipe/cable index by item hash.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_pipe(cat: MiCatalog, h: u64) -> Option<u32> {
+    if h == 0u64 { .None } else { cat.pipe_by_hash.lookup(h) }
+}
+
+/// Looks up a tank/barrel index (`0..16`) by block/item hash.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_storage(cat: MiCatalog, h: u64) -> Option<u64> {
+    if h == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < cat.storages.len() {
+        if cat.storages[i].hash == h { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Looks up a nuclear item spec index (`0..20`) by item hash.
+@budget(max_heap_allocs: 0)
+pub fn cat_find_nuclear(cat: MiCatalog, h: u64) -> Option<u64> {
+    if h == 0u64 { return .None }
+    let i: u64 = 0u64
+    while i < cat.nuclear.len() {
+        if cat.nuclear[i].hash == h { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Returns extra max EU/t per single machine upgrade item (`0` if not an upgrade).
+@budget(max_heap_allocs: 0)
+pub fn cat_upgrade_eu(cat: MiCatalog, h: u64) -> i64 {
+    if h == cat.h_upgrades[0u64] { 2i64 }
+    else if h == cat.h_upgrades[1u64] { 16i64 }
+    else if h == cat.h_upgrades[2u64] { 64i64 }
+    else if h == cat.h_upgrades[3u64] { 512i64 }
+    else if h == cat.h_upgrades[4u64] { 999_999_999i64 }
+    else { 0i64 }
+}
+
+/// Returns extra extracted items per motor upgrade in an item pipe (`0` if not a motor).
+@budget(max_heap_allocs: 0)
+pub fn cat_motor_bonus(cat: MiCatalog, h: u64) -> i64 {
+    if h == cat.h_motors[0u64] { 2i64 }
+    else if h == cat.h_motors[1u64] { 16i64 }
+    else if h == cat.h_motors[2u64] { 64i64 }
+    else if h == cat.h_motors[3u64] { 512i64 }
+    else { 0i64 }
+}
+
+/// Returns the cable tier (`1..=4`) granted by a machine hull item, or `0` if not a hull.
+@budget(max_heap_allocs: 0)
+pub fn cat_hull_tier(cat: MiCatalog, h: u64) -> u8 {
+    if h == cat.h_hulls[0u64] { TIER_MV }
+    else if h == cat.h_hulls[1u64] { TIER_HV }
+    else if h == cat.h_hulls[2u64] { TIER_EV }
+    else if h == cat.h_hulls[3u64] { TIER_SV }
+    else { 0u8 }
+}
+
+/// Returns the PSU energy capacity per single battery item (`0` if not a battery).
+@budget(max_heap_allocs: 0)
+pub fn cat_battery_cap(cat: MiCatalog, h: u64) -> i64 {
+    let i: u64 = 0u64
+    while i < 5u64 {
+        if h == cat.h_batteries[i] { return 10_000i64 * tier_eu(i.to_u8()) }
+        i += 1u64
+    }
+    0i64
+}
+
+/// Returns `true` when `h` is one of the 4 Forge Hammer tools.
+@budget(max_heap_allocs: 0)
+pub fn cat_is_hammer(cat: MiCatalog, h: u64) -> bool {
+    h == cat.h_hammers[0u64] || h == cat.h_hammers[1u64] || h == cat.h_hammers[2u64] || h == cat.h_hammers[3u64]
+}
+
+/// Returns the max durability of a Forge Hammer tool (`normalTier.uses * 20 / 3`).
+@budget(max_heap_allocs: 0)
+pub fn cat_hammer_max_dur(cat: MiCatalog, h: u64) -> u32 {
+    if h == cat.h_hammers[0u64] { 1666u32 }
+    else if h == cat.h_hammers[1u64] { 4333u32 }
+    else if h == cat.h_hammers[2u64] { 10406u32 }
+    else if h == cat.h_hammers[3u64] { 13540u32 }
+    else { 0u32 }
+}
+
+/// Returns the fluid fuel EU/mB for `fluid_hash` (`0` if not a fluid fuel).
+@budget(max_heap_allocs: 0)
+pub fn cat_fluid_fuel_eu(cat: MiCatalog, fluid_hash: u64) -> i64 {
+    if fluid_hash == 0u64 { return 0i64 }
+    match cat.fluid_by_hash.lookup(fluid_hash) {
+        .Some(i) => cat.fluids[i.to_u64()].eu_per_mb,
+        .None => 0i64,
+    }
+}
+
+/// Returns `(rgb, opacity, is_gas)` for any MI fluid or vanilla water/lava.
+@budget(max_heap_allocs: 0)
+pub fn cat_fluid_color(cat: MiCatalog, fluid_hash: u64) -> (u32, u8, bool) {
+    if fluid_hash == cat.h_water { return (0x3F76E4u32, 200u8, false) }
+    if fluid_hash == cat.h_lava { return (0xFF6A00u32, 255u8, false) }
+    match cat.fluid_by_hash.lookup(fluid_hash) {
+        .Some(i) => {
+            let f: view FluidSpec = cat.fluids[i.to_u64()]
+            (f.rgb, f.opacity, f.is_gas)
+        }
+        .None => (0x3F76E4u32, 210u8, false),
+    }
+}
+
+/// Returns a human-readable display name for a fluid hash.
+pub fn cat_fluid_name(cat: MiCatalog, fluid_hash: u64) -> str {
+    if fluid_hash == 0u64 { return "Empty" }
+    if fluid_hash == cat.h_water { return "Water" }
+    if fluid_hash == cat.h_lava { return "Lava" }
+    match cat.fluid_by_hash.lookup(fluid_hash) {
+        .Some(i) => cat.fluids[i.to_u64()].name.clone(),
+        .None => "Fluid",
+    }
+}
+
+/// Resolves a filled bucket item hash to its contained fluid hash (`0` if not a bucket).
+@budget(max_heap_allocs: 0)
+pub fn cat_bucket_to_fluid(cat: MiCatalog, item_hash: u64) -> u64 {
+    if item_hash == cat.h_water_bucket { return cat.h_water }
+    if item_hash == cat.h_lava_bucket { return cat.h_lava }
+    match cat.fluid_by_bucket.lookup(item_hash) {
+        .Some(i) => cat.fluids[i.to_u64()].hash,
+        .None => 0u64,
+    }
+}
+
+/// Resolves a fluid hash to its filled bucket item hash (`0` if none).
+@budget(max_heap_allocs: 0)
+pub fn cat_fluid_to_bucket(cat: MiCatalog, fluid_hash: u64) -> u64 {
+    if fluid_hash == cat.h_water { return cat.h_water_bucket }
+    if fluid_hash == cat.h_lava { return cat.h_lava_bucket }
+    match cat.fluid_by_hash.lookup(fluid_hash) {
+        .Some(i) => cat.fluids[i.to_u64()].bucket_hash,
+        .None => 0u64,
+    }
+}
+
+/// Returns the furnace fuel burn ticks for `item_hash` (`0` if not a known fuel).
+@budget(max_heap_allocs: 0)
+pub fn cat_fuel_ticks(cat: MiCatalog, item_hash: u64) -> u32 {
+    if item_hash == 0u64 { return 0u32 }
+    cat.fuels.lookup(item_hash) ?? 0u32
+}
+
+/// Returns the default max stack size for an MI item (`64` for unknown/vanilla).
+@budget(max_heap_allocs: 0)
+pub fn cat_max_stack(cat: MiCatalog, h: u64) -> u32 {
+    if h == 0u64 { return 64u32 }
+    if h == cat.h_water_bucket || h == cat.h_lava_bucket { return 1u32 }
+    if h == cat.h_bucket { return 16u32 }
+    if cat.fluid_by_bucket.contains(h) { return 1u32 }
+    if cat_is_hammer(cat, h) { return 1u32 }
+    if h == cat.h_wrench || h == cat.h_config_card || h == cat.h_steam_drill
+        || h == cat.h_diesel_drill || h == cat.h_diesel_chainsaw || h == cat.h_psu
+        || h == cat.h_diesel_jetpack || h == cat.h_gravichestplate
+        || h == cat.h_rubber_helmet || h == cat.h_rubber_boots
+        || h == cat.h_quantum_sword || h == cat.h_quantum_helmet
+        || h == cat.h_quantum_chest || h == cat.h_quantum_legs || h == cat.h_quantum_boots
+        || h == cat.h_upgrades[4u64] {
+        return 1u32
+    }
+    if cat_find_storage(cat, h).is_some() { return 1u32 }
+    64u32
+}
+
+/// Returns the steel-upgraded machine index for a bronze machine (`MF_UPGRADES_TO_STEEL`).
+pub fn cat_steel_upgrade_target(cat: MiCatalog, mach_idx: u32) -> Option<u32> {
+    if mach_idx.to_u64() >= cat.machines.len() { return .None }
+    let d: view MachineDef = cat.machines[mach_idx.to_u64()]
+    if (d.flags & MF_UPGRADES_TO_STEEL) == 0u32 { return .None }
+    if !d.path.starts_with("bronze_") { return .None }
+    let rest: str = d.path[7u64..d.path.len()].clone()
+    let sp: str = "steel_${rest}"
+    cat.mach_by_hash.lookup(mi_hash(sp))
+}
+
+/// Formats a large integer compactly (`1.2k`, `3.4M`, `5.6G`) for barrels and HUDs.
+pub fn fmt_compact(v: i64) -> str {
+    if v < 0i64 { return "0" }
+    if v < 10_000i64 { return "${v}" }
+    if v < 1_000_000i64 {
+        let w: i64 = v / 1000i64
+        let d: i64 = (v % 1000i64) / 100i64
+        return "${w}.${d}k"
+    }
+    if v < 1_000_000_000i64 {
+        let w: i64 = v / 1_000_000i64
+        let d: i64 = (v % 1_000_000i64) / 100_000i64
+        return "${w}.${d}M"
+    }
+    let w: i64 = v / 1_000_000_000i64
+    let d: i64 = (v % 1_000_000_000i64) / 100_000_000i64
+    "${w}.${d}G"
+}
+
+/// Boosts dark RGB fluid colors to readable tooltip luminance (mirrors `FluidHelper.getColorMinLuminance`).
+@budget(max_heap_allocs: 0)
+pub fn min_luminance_rgb(rgb: u32) -> u32 {
+    let r: u32 = (rgb >> 16u32) & 0xFFu32
+    let g: u32 = (rgb >> 8u32) & 0xFFu32
+    let b: u32 = rgb & 0xFFu32
+    let lum: u32 = (r * 2126u32 + g * 7152u32 + b * 722u32) / 10000u32
+    if lum >= 100u32 { return rgb & 0x00FF_FFFFu32 }
+    let add: u32 = 100u32 - lum
+    let nr: u32 = if r + add > 255u32 { 255u32 } else { r + add }
+    let ng: u32 = if g + add > 255u32 { 255u32 } else { g + add }
+    let nb: u32 = if b + add > 255u32 { 255u32 } else { b + add }
+    (nr << 16u32) | (ng << 8u32) | nb
+}

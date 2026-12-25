@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "C",
+    "s"
+  ],
+  "key": {
+    "C": "modern_industrialization:coke",
+    "s": "minecraft:stick"
+  },
+  "result": {
+    "id": "minecraft:torch",
+    "count": 8
+  }
+}

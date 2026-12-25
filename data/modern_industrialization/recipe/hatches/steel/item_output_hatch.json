@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U",
+    "V"
+  ],
+  "key": {
+    "U": "modern_industrialization:steel_machine_casing",
+    "V": "minecraft:hopper"
+  },
+  "result": {
+    "id": "modern_industrialization:steel_item_output_hatch"
+  }
+}

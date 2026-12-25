@@ -1,0 +1,154 @@
+{
+  "variants": {
+    "active=false,facing=north,hull=0": {
+      "model": "modern_industrialization:block/electric_packer"
+    },
+    "active=true,facing=north,hull=0": {
+      "model": "modern_industrialization:block/electric_packer_active"
+    },
+    "active=false,facing=east,hull=0": {
+      "model": "modern_industrialization:block/electric_packer",
+      "y": 90
+    },
+    "active=true,facing=east,hull=0": {
+      "model": "modern_industrialization:block/electric_packer_active",
+      "y": 90
+    },
+    "active=false,facing=south,hull=0": {
+      "model": "modern_industrialization:block/electric_packer",
+      "y": 180
+    },
+    "active=true,facing=south,hull=0": {
+      "model": "modern_industrialization:block/electric_packer_active",
+      "y": 180
+    },
+    "active=false,facing=west,hull=0": {
+      "model": "modern_industrialization:block/electric_packer",
+      "y": 270
+    },
+    "active=true,facing=west,hull=0": {
+      "model": "modern_industrialization:block/electric_packer_active",
+      "y": 270
+    },
+    "active=false,facing=north,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1"
+    },
+    "active=true,facing=north,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1_active"
+    },
+    "active=false,facing=east,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1",
+      "y": 90
+    },
+    "active=true,facing=east,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1_active",
+      "y": 90
+    },
+    "active=false,facing=south,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1",
+      "y": 180
+    },
+    "active=true,facing=south,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1_active",
+      "y": 180
+    },
+    "active=false,facing=west,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1",
+      "y": 270
+    },
+    "active=true,facing=west,hull=1": {
+      "model": "modern_industrialization:block/electric_packer_h1_active",
+      "y": 270
+    },
+    "active=false,facing=north,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2"
+    },
+    "active=true,facing=north,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2_active"
+    },
+    "active=false,facing=east,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2",
+      "y": 90
+    },
+    "active=true,facing=east,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2_active",
+      "y": 90
+    },
+    "active=false,facing=south,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2",
+      "y": 180
+    },
+    "active=true,facing=south,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2_active",
+      "y": 180
+    },
+    "active=false,facing=west,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2",
+      "y": 270
+    },
+    "active=true,facing=west,hull=2": {
+      "model": "modern_industrialization:block/electric_packer_h2_active",
+      "y": 270
+    },
+    "active=false,facing=north,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3"
+    },
+    "active=true,facing=north,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3_active"
+    },
+    "active=false,facing=east,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3",
+      "y": 90
+    },
+    "active=true,facing=east,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3_active",
+      "y": 90
+    },
+    "active=false,facing=south,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3",
+      "y": 180
+    },
+    "active=true,facing=south,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3_active",
+      "y": 180
+    },
+    "active=false,facing=west,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3",
+      "y": 270
+    },
+    "active=true,facing=west,hull=3": {
+      "model": "modern_industrialization:block/electric_packer_h3_active",
+      "y": 270
+    },
+    "active=false,facing=north,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4"
+    },
+    "active=true,facing=north,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4_active"
+    },
+    "active=false,facing=east,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4",
+      "y": 90
+    },
+    "active=true,facing=east,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4_active",
+      "y": 90
+    },
+    "active=false,facing=south,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4",
+      "y": 180
+    },
+    "active=true,facing=south,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4_active",
+      "y": 180
+    },
+    "active=false,facing=west,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4",
+      "y": 270
+    },
+    "active=true,facing=west,hull=4": {
+      "model": "modern_industrialization:block/electric_packer_h4_active",
+      "y": 270
+    }
+  }
+}

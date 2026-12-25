@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/battery_alloy",
+    "y": "modern_industrialization:battery_alloy_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:battery_alloy_block"
+  }
+}

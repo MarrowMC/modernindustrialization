@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bRb",
+    "R R",
+    "bRb"
+  ],
+  "key": {
+    "R": "#c:rods/titanium",
+    "b": "modern_industrialization:titanium_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:titanium_ring",
+    "count": 2
+  }
+}

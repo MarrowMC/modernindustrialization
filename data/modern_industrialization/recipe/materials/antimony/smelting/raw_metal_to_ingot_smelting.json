@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smelting",
+  "cookingtime": 200,
+  "experience": 0.7,
+  "ingredient": "modern_industrialization:raw_antimony",
+  "result": {
+    "id": "modern_industrialization:antimony_ingot"
+  }
+}

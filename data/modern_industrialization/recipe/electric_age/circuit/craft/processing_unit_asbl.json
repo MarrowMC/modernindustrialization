@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "DUD",
+    "MbM",
+    "DAD"
+  ],
+  "key": {
+    "D": "modern_industrialization:digital_circuit",
+    "M": "modern_industrialization:random_access_memory",
+    "U": "modern_industrialization:memory_management_unit",
+    "A": "modern_industrialization:arithmetic_logic_unit",
+    "b": "modern_industrialization:processing_unit_board"
+  },
+  "result": {
+    "id": "modern_industrialization:processing_unit"
+  }
+}

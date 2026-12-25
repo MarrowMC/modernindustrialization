@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:ingots/electrum",
+    "y": "modern_industrialization:electrum_ingot"
+  },
+  "result": {
+    "id": "modern_industrialization:electrum_block"
+  }
+}

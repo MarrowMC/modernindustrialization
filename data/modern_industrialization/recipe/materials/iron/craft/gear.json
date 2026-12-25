@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/iron",
+    "R": "modern_industrialization:iron_ring",
+    "b": "modern_industrialization:iron_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:iron_gear"
+  }
+}

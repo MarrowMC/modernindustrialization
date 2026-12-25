@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "mmm",
+    "Crr",
+    "mmm"
+  ],
+  "key": {
+    "C": "modern_industrialization:processing_unit",
+    "r": "#c:rods/titanium",
+    "m": "modern_industrialization:advanced_motor"
+  },
+  "result": {
+    "id": "modern_industrialization:large_advanced_motor"
+  }
+}

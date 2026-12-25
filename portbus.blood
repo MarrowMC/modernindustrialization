@@ -1,0 +1,422 @@
+namespace modernindustrialization
+
+// Dynamic `PortBus` (`.PortIo`, `PORT_FLAG_DYNAMIC`) and vanilla hopper/container
+// bridge for `PORT_DOMAIN_ITEM`, `PORT_DOMAIN_FLUID`, and `PORT_DOMAIN_ENERGY`
+// (configurable `forgeEnergyPerEu`, default 10; external FE->EU insert gated by
+// `bidirectionalEnergyCompat`, default false).
+
+/// One registered `PortBus` endpoint tracked for clean unregistration.
+@derive(Copy, Eq)
+pub struct MiPortEp {
+    /// Block coordinate.
+    pub pos: BlockCoord
+    /// `PORT_DOMAIN_ITEM`, `PORT_DOMAIN_FLUID`, or `PORT_DOMAIN_ENERGY`.
+    pub domain: u64
+}
+
+priv fn pb_reg(mut eps: Vec<MiPortEp>, pos: BlockCoord, domain: u64, access: u8) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < eps.len() {
+        if eps[i].pos == pos && eps[i].domain == domain { return }
+        i += 1u64
+    }
+    if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, access, MI_I32_MAX) {
+        let _ = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, marrow.PORT_FLAG_DYNAMIC)
+        eps.push(MiPortEp { pos, domain })
+    }
+}
+
+/// Registers `PortBus` endpoints for one `MachineNode`.
+pub fn pb_register_machine(mut eps: Vec<MiPortEp>, cat: MiCatalog, m: MachineNode) needs { marrow.WorldWrite } {
+    let d: view MachineDef = cat.machines[m.def_idx.to_u64()]
+    if d.ii > 0u8 || d.io > 0u8 {
+        pb_reg(mut eps, m.pos, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_BOTH)
+    }
+    if d.fi > 0u8 || d.fo > 0u8 || d.kind == MK_LARGE_TANK_HATCH {
+        pb_reg(mut eps, m.pos, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH)
+    }
+    if d.eu_cap > 0i64 || (d.flags & MF_HULL_SWAP) != 0u32 {
+        pb_reg(mut eps, m.pos, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH)
+    }
+}
+
+/// Registers `PortBus` endpoint for one `StorageNode` (tank or barrel).
+pub fn pb_register_storage(mut eps: Vec<MiPortEp>, cat: MiCatalog, s: StorageNode) needs { marrow.WorldWrite } {
+    let dom: u64 = if cat.storages[s.spec_idx.to_u64()].is_tank { marrow.PORT_DOMAIN_FLUID } else { marrow.PORT_DOMAIN_ITEM }
+    pb_reg(mut eps, s.pos, dom, marrow.PORT_ACCESS_BOTH)
+}
+
+/// Registers `PortBus` endpoints for a `SpecialNode` (`trash_can` or `creative_storage_unit`).
+pub fn pb_register_special(mut eps: Vec<MiPortEp>, sp: SpecialNode) needs { marrow.WorldWrite } {
+    if sp.kind == 0u8 {
+        pb_reg(mut eps, sp.pos, marrow.PORT_DOMAIN_ITEM, marrow.PORT_ACCESS_INSERT)
+        pb_reg(mut eps, sp.pos, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_INSERT)
+        pb_reg(mut eps, sp.pos, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_INSERT)
+    } else {
+        pb_reg(mut eps, sp.pos, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_EXTRACT)
+    }
+}
+
+/// Unregisters all `PortBus` endpoints at `pos`.
+pub fn pb_unregister_pos(mut eps: Vec<MiPortEp>, pos: BlockCoord) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < eps.len() {
+        if eps[i].pos == pos {
+            let _ = marrow.WorldWrite.port_unregister(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, eps[i].domain)
+            let last: u64 = eps.len() - 1u64
+            if i != last { eps[i] = eps[last] }
+            let _ = try { eps.pop()? } catch { NotFound { .. } => MiPortEp { pos, domain: 0u64 } }
+        } else {
+            i += 1u64
+        }
+    }
+}
+
+/// Unregisters all tracked `PortBus` endpoints.
+pub fn pb_unregister_all(mut eps: Vec<MiPortEp>) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < eps.len() {
+        let e: MiPortEp = eps[i]
+        let _ = marrow.WorldWrite.port_unregister(e.pos.dim, e.pos.x, e.pos.y, e.pos.z, mesh.FACE_NONE, e.domain)
+        i += 1u64
+    }
+    eps.clear()
+}
+
+/// Registers `PortBus` endpoints for every node in `w`.
+pub fn pb_register_all(mut eps: Vec<MiPortEp>, cat: MiCatalog, w: MiWorld) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < w.machines.len() { pb_register_machine(mut eps, cat, w.machines[i]); i += 1u64 }
+    i = 0u64
+    while i < w.storages.len() { pb_register_storage(mut eps, cat, w.storages[i]); i += 1u64 }
+    i = 0u64
+    while i < w.specials.len() { pb_register_special(mut eps, w.specials[i]); i += 1u64 }
+}
+
+priv fn pb_max_stack(cat: MiCatalog, ih: u64, meta: u32) -> u32 needs { marrow.WorldRead } {
+    if marrow.WorldRead.item_details_for(ih, meta) is .Some(det) {
+        if det.max_stack > 0u32 && det.max_stack <= 255u32 { return det.max_stack }
+    }
+    cat_max_stack(cat, ih)
+}
+
+/// Handles one synchronous `.PortIo` request. Returns `true` when world state mutated.
+pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mut w: MiWorld) -> bool needs { marrow.WorldRead, marrow.WorldWrite } {
+    let pos: BlockCoord = BlockCoord.new(req.dim, req.x, req.y, req.z)
+    if req.domain == marrow.PORT_DOMAIN_ITEM {
+        if req.op == marrow.PORT_IO_OP_QUERY {
+            let page: Vec<marrow.PortSlotView> = Vec.new<marrow.PortSlotView>()
+            let total: u32 = 0u32
+            let want: u64 = if req.amount <= 0i64 { 0u64 } else if req.amount.to_u64() > marrow.PORT_IO_MAX_SLOTS { marrow.PORT_IO_MAX_SLOTS } else { req.amount.to_u64() }
+            if world_find_machine(w, pos) is .Some(mi) {
+                total = w.machines[mi].items.len().to_u32()
+                let i: u64 = req.slot_start.to_u64()
+                while i < w.machines[mi].items.len() && page.len() < want {
+                    let sl: CfgItemSlot = w.machines[mi].items[i]
+                    page.push(marrow.PortSlotView {
+                        resource_hash: if !sl.stack.is_empty() { sl.stack.item_hash } else if sl.locked { sl.lock_hash } else { 0u64 },
+                        amount: sl.stack.count.to_i64(),
+                        capacity: sl.cap.to_i64(),
+                        meta_id: sl.stack.meta_id,
+                        flags: marrow.PORT_FLAG_DYNAMIC | (if sl.locked { marrow.PORT_FLAG_FILTERED } else { 0u32 }),
+                    })
+                    i += 1u64
+                }
+            } else if world_find_storage(w, pos) is .Some(si) {
+                let sp: StorageSpec = cat.storages[w.storages[si].spec_idx.to_u64()]
+                if !sp.is_tank {
+                    total = 1u32
+                    if req.slot_start == 0u32 && want > 0u64 {
+                        let st: StorageNode = w.storages[si]
+                        let ms: i64 = if st.res_hash != 0u64 { pb_max_stack(cat, st.res_hash, st.meta_id).to_i64() } else { 64i64 }
+                        let cap: i64 = if sp.creative { MI_I32_MAX } else { std.num.min(sp.cap * ms, MI_I32_MAX) }
+                        let amt: i64 = if sp.creative && st.res_hash != 0u64 { MI_I32_MAX } else { std.num.min(st.amount, MI_I32_MAX) }
+                        page.push(marrow.PortSlotView {
+                            resource_hash: st.res_hash, amount: amt, capacity: cap, meta_id: st.meta_id,
+                            flags: marrow.PORT_FLAG_DYNAMIC | (if st.locked { marrow.PORT_FLAG_FILTERED } else { 0u32 }),
+                        })
+                    }
+                }
+            }
+            let _ = marrow.port_io_reply_slots(total, page.view_of())
+            return false
+        }
+        if req.op == marrow.PORT_IO_OP_INSERT {
+            let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 65536i64 { 65536u32 } else { req.amount.to_u32() }
+            let moved: u32 = if world_find_machine(w, pos) is .Some(mi) {
+                let ms: u32 = pb_max_stack(cat, req.resource_hash, req.meta_id)
+                if req.slot_start == marrow.PORT_IO_SLOT_ANY {
+                    mach_insert_item(mut w.machines[mi], req.resource_hash, req.meta_id, amt, ms, req.simulate)
+                } else if req.slot_start.to_u64() < w.machines[mi].items.len() && w.machines[mi].items[req.slot_start.to_u64()].can_insert {
+                    slot_insert_item(mut w.machines[mi].items[req.slot_start.to_u64()], req.resource_hash, req.meta_id, amt, ms, req.simulate)
+                } else { 0u32 }
+            } else {
+                world_insert_item_at(cat, mut w, pos, req.resource_hash, req.meta_id, amt, req.simulate)
+            }
+            let _ = marrow.port_io_reply_amount(moved.to_i64())
+            return !req.simulate && moved > 0u32
+        }
+        if req.op == marrow.PORT_IO_OP_EXTRACT {
+            let amt: u32 = if req.amount <= 0i64 { 0u32 } else if req.amount > 65536i64 { 65536u32 } else { req.amount.to_u32() }
+            let got: MiStack = world_extract_item_at(cat, mut w, pos, req.resource_hash, req.meta_id, amt, req.simulate)
+            let _ = marrow.port_io_reply_amount(got.count.to_i64())
+            return !req.simulate && got.count > 0u32
+        }
+    } else if req.domain == marrow.PORT_DOMAIN_FLUID {
+        if req.op == marrow.PORT_IO_OP_QUERY {
+            let page: Vec<marrow.PortSlotView> = Vec.new<marrow.PortSlotView>()
+            let total: u32 = 0u32
+            let want: u64 = if req.amount <= 0i64 { 0u64 } else if req.amount.to_u64() > marrow.PORT_IO_MAX_SLOTS { marrow.PORT_IO_MAX_SLOTS } else { req.amount.to_u64() }
+            if world_find_machine(w, pos) is .Some(mi) {
+                total = w.machines[mi].fluids.len().to_u32()
+                let i: u64 = req.slot_start.to_u64()
+                while i < w.machines[mi].fluids.len() && page.len() < want {
+                    let fl: CfgFluidSlot = w.machines[mi].fluids[i]
+                    page.push(marrow.PortSlotView {
+                        resource_hash: fl.fluid_hash, amount: fl.amount, capacity: fl.capacity, meta_id: 0u32,
+                        flags: marrow.PORT_FLAG_DYNAMIC | (if fl.locked { marrow.PORT_FLAG_FILTERED } else { 0u32 }),
+                    })
+                    i += 1u64
+                }
+            } else if world_find_storage(w, pos) is .Some(si) {
+                let sp: StorageSpec = cat.storages[w.storages[si].spec_idx.to_u64()]
+                if sp.is_tank {
+                    total = 1u32
+                    if req.slot_start == 0u32 && want > 0u64 {
+                        let st: StorageNode = w.storages[si]
+                        page.push(marrow.PortSlotView {
+                            resource_hash: st.res_hash,
+                            amount: if sp.creative && st.res_hash != 0u64 { MI_I32_MAX } else { std.num.min(st.amount, MI_I32_MAX) },
+                            capacity: std.num.min(sp.cap, MI_I32_MAX),
+                            meta_id: 0u32,
+                            flags: marrow.PORT_FLAG_DYNAMIC,
+                        })
+                    }
+                }
+            }
+            let _ = marrow.port_io_reply_slots(total, page.view_of())
+            return false
+        }
+        if req.op == marrow.PORT_IO_OP_INSERT {
+            let moved: i64 = world_insert_fluid_at(cat, mut w, pos, req.resource_hash, req.amount, req.simulate)
+            let _ = marrow.port_io_reply_amount(moved)
+            return !req.simulate && moved > 0i64
+        }
+        if req.op == marrow.PORT_IO_OP_EXTRACT {
+            let (_h, moved) = world_extract_fluid_at(cat, mut w, pos, req.resource_hash, req.amount, req.simulate)
+            let _ = marrow.port_io_reply_amount(moved)
+            return !req.simulate && moved > 0i64
+        }
+    } else if req.domain == marrow.PORT_DOMAIN_ENERGY {
+        let ratio: i64 = std.num.clamp(cfg.fe_per_eu, 1i32, 1000i32).to_i64()
+        if req.op == marrow.PORT_IO_OP_QUERY {
+            let page: Vec<marrow.PortSlotView> = Vec.new<marrow.PortSlotView>()
+            if world_find_machine(w, pos) is .Some(mi) {
+                let cap: i64 = mach_eu_cap(cat, w.machines[mi])
+                page.push(marrow.PortSlotView {
+                    resource_hash: 0u64,
+                    amount: std.num.min(w.machines[mi].eu, MI_I32_MAX / ratio) * ratio,
+                    capacity: std.num.min(cap, MI_I32_MAX / ratio) * ratio,
+                    meta_id: 0u32,
+                    flags: marrow.PORT_FLAG_DYNAMIC,
+                })
+                let _ = marrow.port_io_reply_slots(1u32, page.view_of())
+                return false
+            }
+            let _ = marrow.port_io_reply_slots(0u32, [])
+            return false
+        }
+        if req.op == marrow.PORT_IO_OP_INSERT {
+            if !cfg.bidirectional_energy || req.amount < ratio {
+                let _ = marrow.port_io_reply_amount(0i64)
+                return false
+            }
+            let eu_in: i64 = req.amount / ratio
+            let moved_eu: i64 = if world_find_machine(w, pos) is .Some(mi) {
+                let t: u8 = w.machines[mi].hull_tier
+                world_insert_eu_at(cat, mut w, pos, req.face, t, eu_in, req.simulate)
+            } else { 0i64 }
+            let _ = marrow.port_io_reply_amount(moved_eu * ratio)
+            return !req.simulate && moved_eu > 0i64
+        }
+        if req.op == marrow.PORT_IO_OP_EXTRACT {
+            if req.amount < ratio {
+                let _ = marrow.port_io_reply_amount(0i64)
+                return false
+            }
+            let eu_want: i64 = req.amount / ratio
+            let moved_eu: i64 = if world_find_machine(w, pos) is .Some(mi) {
+                let t: u8 = cat.machines[w.machines[mi].def_idx.to_u64()].tier
+                world_extract_eu_at(cat, mut w, pos, req.face, t, eu_want, req.simulate)
+            } else if world_find_special(w, pos) is .Some(spi) {
+                if w.specials[spi].kind == 1u8 { eu_want } else { 0i64 }
+            } else { 0i64 }
+            let _ = marrow.port_io_reply_amount(moved_eu * ratio)
+            return !req.simulate && moved_eu > 0i64
+        }
+    }
+    let _ = marrow.port_io_reply_amount(0i64)
+    false
+}
+
+/// Returns `true` when `pos` is NOT an MI block and exposes an external `PortBus` or vanilla container.
+pub fn pb_has_external(w: MiWorld, pos: BlockCoord, face: u8, domain: u64) -> bool needs { marrow.WorldRead } {
+    if world_find_machine(w, pos).is_some() || world_find_storage(w, pos).is_some()
+        || world_find_pipe(w, pos).is_some() || world_find_special(w, pos).is_some() {
+        return false
+    }
+    let buf: [marrow.PortSlotView; 1] = [marrow.PortSlotView { resource_hash: 0u64, amount: 0i64, capacity: 0i64, meta_id: 0u32, flags: 0u32 }]
+    if marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, 0u32, mut buf) > 0u32 { return true }
+    if face <= 5u8 {
+        let from: BlockCoord = coord_step(pos, face)
+        let pv: marrow.PortView = marrow.WorldRead.port_query_neighbor(from.dim, from.x, from.y, from.z, dir_opp(face), domain)
+        if marrow.port_view_is_present(pv) { return true }
+    }
+    if domain == marrow.PORT_DOMAIN_ITEM {
+        return marrow.WorldRead.port_slot_count(pos.dim, pos.x, pos.y, pos.z, face) > 0u32
+    }
+    false
+}
+
+/// Inserts an item into an external `PortBus` endpoint (e.g. `functionalstorage` / `storagedrawers`) or vanilla container.
+pub fn pb_ext_insert_item(pos: BlockCoord, face: u8, ih: u64, meta: u32, amt: u32) -> u32 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if ih == 0u64 || amt == 0u32 { return 0u32 }
+    let g0: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_ITEM, ih, meta, amt.to_i64(), false)
+    if g0 > 0i64 { return g0.to_u32() }
+    let g1: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ITEM, ih, meta, amt.to_i64(), false)
+    if g1 > 0i64 { return g1.to_u32() }
+    let sc: u32 = marrow.WorldRead.port_slot_count(pos.dim, pos.x, pos.y, pos.z, face)
+    if sc == 0u32 { return 0u32 }
+    let rem: u32 = amt
+    let s: u32 = 0u32
+    while s < sc && s < 256u32 && rem > 0u32 {
+        let tr: marrow.TransferResult = marrow.WorldWrite.storage_transfer_ex(pos.dim, pos.x, pos.y, pos.z, face, s.to_u16(), ih, meta, rem.to_i64(), 0u16, false)
+        if tr.moved > 0i64 {
+            let mv: u32 = if tr.moved.to_u32() > rem { rem } else { tr.moved.to_u32() }
+            rem -= mv
+        }
+        s += 1u32
+    }
+    amt - rem
+}
+
+/// Inserts fluid into an external `PortBus` endpoint (e.g. `functionalstorage` Fluid Drawer).
+pub fn pb_ext_insert_fluid(pos: BlockCoord, fh: u64, amt: i64) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if fh == 0u64 || amt <= 0i64 { return 0i64 }
+    let g: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, 0u32, amt, false)
+    if g > 0i64 { g } else { 0i64 }
+}
+
+/// Connects pipes in `w` to adjacent external `PortBus` endpoints and vanilla containers,
+/// and pushes machine auto-extract + pipe-to-external transfers.
+pub fn pb_tick_external(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: PipeScratch, tick: u64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    // 1. Periodically refresh pipe connections to external PortBus endpoints (every 20 ticks).
+    if (tick % 20u64) == 0u64 {
+        let pi: u64 = 0u64
+        while pi < w.pipes.len() {
+            let pos: BlockCoord = w.pipes[pi].pos
+            let s: u64 = 0u64
+            while s < 3u64 {
+                let pt: u8 = w.pipes[pi].slots[s].pipe_type
+                if pt != PIPE_NONE && pt.to_u64() < cat.pipes.len() {
+                    let pk: u8 = cat.pipes[pt.to_u64()].kind
+                    let dom: u64 = if pk == PK_ITEM { marrow.PORT_DOMAIN_ITEM } else if pk == PK_FLUID { marrow.PORT_DOMAIN_FLUID } else { marrow.PORT_DOMAIN_ENERGY }
+                    let f: u8 = 0u8
+                    while f < 6u8 {
+                        if w.pipes[pi].slots[s].conns[f.to_u64()].mode == PC_NONE {
+                            let nb: BlockCoord = coord_step(pos, f)
+                            if pb_has_external(w, nb, dir_opp(f), dom) {
+                                w.pipes[pi].slots[s].conns[f.to_u64()].mode = PC_IN_OUT
+                                w.pipe_rev += 1u64
+                            }
+                        }
+                        f += 1u8
+                    }
+                }
+                s += 1u64
+            }
+            pi += 1u64
+        }
+    }
+
+    // 2. Machine auto-extract into adjacent external PortBus / vanilla containers.
+    let i: u64 = 0u64
+    while i < w.machines.len() {
+        let od: u8 = w.machines[i].output_dir
+        let nb: BlockCoord = coord_step(w.machines[i].pos, od)
+        let is_mi: bool = world_find_machine(w, nb).is_some() || world_find_storage(w, nb).is_some()
+            || world_find_pipe(w, nb).is_some() || world_find_special(w, nb).is_some()
+        if !is_mi {
+            if w.machines[i].ext_items {
+                let s: u64 = 0u64
+                while s < w.machines[i].items.len() {
+                    if w.machines[i].items[s].can_extract && !w.machines[i].items[s].stack.is_empty() {
+                        let st: MiStack = w.machines[i].items[s].stack
+                        let mv: u32 = pb_ext_insert_item(nb, dir_opp(od), st.item_hash, st.meta_id, st.count)
+                        if mv > 0u32 {
+                            w.machines[i].items[s].stack = MiStack.new(st.item_hash, st.meta_id, st.count - mv)
+                        }
+                    }
+                    s += 1u64
+                }
+            }
+            if w.machines[i].ext_fluids {
+                let s: u64 = 0u64
+                while s < w.machines[i].fluids.len() {
+                    if w.machines[i].fluids[s].can_extract && w.machines[i].fluids[s].amount > 0i64 {
+                        let fh: u64 = w.machines[i].fluids[s].fluid_hash
+                        let fa: i64 = w.machines[i].fluids[s].amount
+                        let mv: i64 = pb_ext_insert_fluid(nb, fh, fa)
+                        if mv > 0i64 { let _ = slot_extract_fluid(mut w.machines[i].fluids[s], fh, mv, false) }
+                    }
+                    s += 1u64
+                }
+            }
+        }
+        i += 1u64
+    }
+
+    // 3. Item pipes pushing from MI sources into external PortBus endpoints (every 60 ticks).
+    if !w.pipes.is_empty() && (tick % ITEM_PIPE_TICK_RATE) == 0u64 {
+        pipe_scratch_prepare(mut sc, w.pipes.len())
+        let stmp: u32 = sc.stamp
+        let pi: u64 = 0u64
+        while pi < w.pipes.len() {
+            let s: u64 = 0u64
+            while s < 3u64 {
+                let pt: u8 = w.pipes[pi].slots[s].pipe_type
+                if pt != PIPE_NONE && sc.visited[pi * 3u64 + s] != stmp && cat.pipes[pt.to_u64()].kind == PK_ITEM {
+                    pipe_bfs(w, pi, s, mut sc)
+                    let si: u64 = 0u64
+                    while si < sc.srcs.len() {
+                        let src: PipeEp = sc.srcs[si]
+                        let scn: PipeConn = w.pipes[src.pi.to_u64()].slots[src.slot.to_u64()].conns[src.face.to_u64()]
+                        let budget: u32 = cfg.base_item_pipe_transfer.to_u32()
+                        let peek: MiStack = world_extract_item_at(cat, mut w, src.target, 0u64, 0u32, budget, true)
+                        if !peek.is_empty() && pipe_filter_allows(scn, peek.item_hash) {
+                            let rem: u32 = peek.count
+                            let di: u64 = 0u64
+                            while di < sc.dsts.len() && rem > 0u32 {
+                                let dst: PipeEp = sc.dsts[di]
+                                if dst.target != src.target && pb_has_external(w, dst.target, dir_opp(dst.face), marrow.PORT_DOMAIN_ITEM) {
+                                    let dcn: PipeConn = w.pipes[dst.pi.to_u64()].slots[dst.slot.to_u64()].conns[dst.face.to_u64()]
+                                    if pipe_filter_allows(dcn, peek.item_hash) {
+                                        let mv: u32 = pb_ext_insert_item(dst.target, dir_opp(dst.face), peek.item_hash, peek.meta_id, rem)
+                                        if mv > 0u32 {
+                                            let _ = world_extract_item_at(cat, mut w, src.target, peek.item_hash, peek.meta_id, mv, false)
+                                            rem -= mv
+                                        }
+                                    }
+                                }
+                                di += 1u64
+                            }
+                        }
+                        si += 1u64
+                    }
+                }
+                s += 1u64
+            }
+            pi += 1u64
+        }
+    }
+}

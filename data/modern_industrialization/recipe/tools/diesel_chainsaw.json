@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "cRr",
+    "MrR",
+    "tMc"
+  ],
+  "key": {
+    "M": "modern_industrialization:motor",
+    "r": "modern_industrialization:invar_rotary_blade",
+    "t": "modern_industrialization:aluminum_tank",
+    "R": "modern_industrialization:rubber_sheet",
+    "c": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:diesel_chainsaw"
+  }
+}

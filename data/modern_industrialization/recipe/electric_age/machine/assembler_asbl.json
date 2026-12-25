@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "AcA",
+    "CHC",
+    "AcA"
+  ],
+  "key": {
+    "A": "modern_industrialization:robot_arm",
+    "c": "modern_industrialization:analog_circuit",
+    "C": "modern_industrialization:conveyor",
+    "H": "modern_industrialization:basic_machine_hull"
+  },
+  "result": {
+    "id": "modern_industrialization:assembler"
+  }
+}

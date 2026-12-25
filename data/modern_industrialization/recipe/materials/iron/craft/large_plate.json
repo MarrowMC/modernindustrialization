@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xx",
+    "xx"
+  ],
+  "key": {
+    "x": "#c:plates/iron"
+  },
+  "result": {
+    "id": "modern_industrialization:iron_large_plate"
+  }
+}

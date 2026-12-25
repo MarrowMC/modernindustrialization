@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:nuggets/tungsten",
+    "y": "modern_industrialization:tungsten_nugget"
+  },
+  "result": {
+    "id": "modern_industrialization:tungsten_ingot"
+  }
+}

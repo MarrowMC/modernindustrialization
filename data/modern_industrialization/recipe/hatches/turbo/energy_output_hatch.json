@@ -1,0 +1,14 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U",
+    "V"
+  ],
+  "key": {
+    "U": "modern_industrialization:turbo_machine_hull",
+    "V": "modern_industrialization:aluminum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:hv_energy_output_hatch"
+  }
+}

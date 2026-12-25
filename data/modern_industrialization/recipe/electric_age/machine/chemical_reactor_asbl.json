@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "gmg",
+    "fHf",
+    "CpC"
+  ],
+  "key": {
+    "f": "modern_industrialization:aluminum_rotor",
+    "m": "modern_industrialization:large_pump",
+    "H": "modern_industrialization:basic_machine_hull",
+    "g": "#c:glass_blocks",
+    "C": "modern_industrialization:electronic_circuit",
+    "p": "modern_industrialization:electrum_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:chemical_reactor"
+  }
+}

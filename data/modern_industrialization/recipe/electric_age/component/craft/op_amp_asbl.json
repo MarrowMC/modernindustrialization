@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "rTT",
+    "rdr",
+    "rTT"
+  ],
+  "key": {
+    "r": "modern_industrialization:resistor",
+    "T": "modern_industrialization:transistor",
+    "d": "modern_industrialization:diode"
+  },
+  "result": {
+    "id": "modern_industrialization:op_amp"
+  }
+}

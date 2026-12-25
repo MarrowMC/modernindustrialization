@@ -1,0 +1,591 @@
+namespace modernindustrialization
+
+// Multi-pipe-in-one-block data structures, 3D sub-part raycasting, and
+// connected-component `PipeNetwork` solvers for:
+// - 17 item pipes (every 60 ticks, priority, whitelist/blacklist, 21-slot filter, motor upgrades)
+// - 17 fluid pipes (every tick, 1000 mB/node buffer, priority, balanced distribution)
+// - 10 electricity cables (every tick, strict `CableTier` gating, `eu * 8` max transfer)
+// Up to 3 distinct pipe types share one `modern_industrialization:pipe` block.
+
+/// Sentinel for an empty pipe slot inside `PipeBlockNode`.
+pub const PIPE_NONE: u8 = 255u8
+/// Pipe width in blocks (`2/16`, matches `PipePartBuilder.SIDE`).
+pub const PIPE_SIDE: f64 = 0.125f64
+/// Spacing between adjacent pipe slots (`1/16`, matches `PipePartBuilder.SPACING`).
+pub const PIPE_SPACING: f64 = 0.0625f64
+
+/// Returns the block-local center coordinate `(c, c, c)` for slot `0, 1, 2` (`5/16, 8/16, 11/16`).
+@budget(max_heap_allocs: 0)
+pub fn pipe_slot_center(slot: u64) -> f64 {
+    match slot {
+        0u64 => 0.3125f64, // 5/16
+        1u64 => 0.5f64,    // 8/16
+        _ => 0.6875f64,    // 11/16
+    }
+}
+
+/// Per-face connection settings for one pipe inside a `PipeBlockNode`.
+@derive(Copy, Eq)
+pub struct PipeConn {
+    /// `PC_NONE`, `PC_PIPE`, `PC_IN`, `PC_OUT`, or `PC_IN_OUT`.
+    pub mode: u8
+    /// `true` = whitelist, `false` = blacklist (item pipes).
+    pub whitelist: bool
+    /// Insert priority (`-128..=127`, higher inserts first).
+    pub ins_prio: i32
+    /// Extract priority (`-128..=127`, lower extracts first for items, higher for fluids).
+    pub ext_prio: i32
+    /// Installed motor upgrade stack (item pipes).
+    pub upgrade: MiStack
+    /// 21-slot item filter hashes (item pipes).
+    pub filter: [u64; 21]
+}
+
+/// Returns a disconnected `PipeConn`.
+@budget(max_heap_allocs: 0)
+pub fn PipeConn.empty() -> PipeConn {
+    PipeConn {
+        mode: PC_NONE, whitelist: true, ins_prio: 0i32, ext_prio: 0i32,
+        upgrade: MiStack.empty(), filter: [0u64; 21],
+    }
+}
+
+/// Returns `true` when `item_hash` passes `c`'s whitelist/blacklist filter.
+@budget(max_heap_allocs: 0)
+pub fn pipe_filter_allows(c: PipeConn, item_hash: u64) -> bool {
+    if item_hash == 0u64 { return false }
+    let any_set: bool = false
+    let hit: bool = false
+    let i: u64 = 0u64
+    while i < 21u64 {
+        if c.filter[i] != 0u64 {
+            any_set = true
+            if c.filter[i] == item_hash { hit = true }
+        }
+        i += 1u64
+    }
+    if !any_set { return true }
+    if c.whitelist { hit } else { !hit }
+}
+
+/// One of the 3 pipe slots inside a `PipeBlockNode`.
+@derive(Copy, Eq)
+pub struct PipeSlot {
+    /// Index into `MiCatalog.pipes` (`0..44`), or `PIPE_NONE` (`255`).
+    pub pipe_type: u8
+    /// 6-face connections (`DIR_DOWN..=DIR_EAST`).
+    pub conns: [PipeConn; 6]
+    /// Stored fluid hash (for `PK_FLUID`).
+    pub fluid_hash: u64
+    /// Stored fluid amount in mB (for `PK_FLUID`, `0..=1000`).
+    pub fluid_amt: i64
+    /// Stored EU (for `PK_CABLE`, `0..=tier_max_transfer`).
+    pub eu: i64
+}
+
+/// Returns an empty `PipeSlot`.
+@budget(max_heap_allocs: 0)
+pub fn PipeSlot.empty() -> PipeSlot {
+    PipeSlot {
+        pipe_type: PIPE_NONE,
+        conns: [PipeConn.empty(); 6],
+        fluid_hash: 0u64,
+        fluid_amt: 0i64,
+        eu: 0i64,
+    }
+}
+
+/// One `modern_industrialization:pipe` block holding up to 3 distinct pipes.
+pub struct PipeBlockNode {
+    /// World coordinate.
+    pub pos: BlockCoord
+    /// 3 pipe slots (ordered `0, 1, 2` along the block diagonal).
+    pub slots: [PipeSlot; 3]
+    /// Optional camouflage `BlockState` ID (`0` = none).
+    pub camo_state: u32
+}
+
+/// Creates an empty `PipeBlockNode`.
+pub fn PipeBlockNode.new(pos: BlockCoord) -> PipeBlockNode {
+    PipeBlockNode { pos, slots: [PipeSlot.empty(); 3], camo_state: 0u32 }
+}
+
+/// Counts occupied slots (`0..=3`) in `p`.
+@budget(max_heap_allocs: 0)
+pub fn pipe_count(p: PipeBlockNode) -> u32 {
+    let c: u32 = 0u32
+    if p.slots[0u64].pipe_type != PIPE_NONE { c += 1u32 }
+    if p.slots[1u64].pipe_type != PIPE_NONE { c += 1u32 }
+    if p.slots[2u64].pipe_type != PIPE_NONE { c += 1u32 }
+    c
+}
+
+/// Finds the slot holding `pipe_type` in `p`, if any.
+@budget(max_heap_allocs: 0)
+pub fn pipe_find_slot(p: PipeBlockNode, pipe_type: u8) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < 3u64 {
+        if p.slots[i].pipe_type == pipe_type { return .Some(i) }
+        i += 1u64
+    }
+    .None
+}
+
+/// Adds `pipe_type` to `p` (prefers center slot 1, then 0, then 2). Returns slot index or `.None`.
+@budget(max_heap_allocs: 0)
+pub fn pipe_add_type(mut p: PipeBlockNode, pipe_type: u8) -> Option<u64> {
+    if pipe_type == PIPE_NONE || pipe_find_slot(p, pipe_type).is_some() { return .None }
+    let order: [u64; 3] = [1u64, 0u64, 2u64]
+    let i: u64 = 0u64
+    while i < 3u64 {
+        let s: u64 = order[i]
+        if p.slots[s].pipe_type == PIPE_NONE {
+            p.slots[s] = PipeSlot.empty()
+            p.slots[s].pipe_type = pipe_type
+            return .Some(s)
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Picks the closest occupied `(slot, face)` in `p` to a block-local hit point `(lx, ly, lz)`.
+/// `face == DIR_NONE` means the center node was hit.
+@budget(max_heap_allocs: 0)
+pub fn pipe_pick_part(p: PipeBlockNode, lx: f64, ly: f64, lz: f64) -> Option<(u64, u8)> {
+    let best_s: u64 = 3u64
+    let best_d: f64 = 1e9f64
+    let s: u64 = 0u64
+    while s < 3u64 {
+        if p.slots[s].pipe_type != PIPE_NONE {
+            let c: f64 = pipe_slot_center(s)
+            let dx: f64 = lx - c
+            let dy: f64 = ly - c
+            let dz: f64 = lz - c
+            let d2: f64 = dx * dx + dy * dy + dz * dz
+            if d2 < best_d {
+                best_d = d2
+                best_s = s
+            }
+        }
+        s += 1u64
+    }
+    if best_s >= 3u64 { return .None }
+    // Pick a connected face if the hit point is noticeably offset toward that face.
+    let c: f64 = pipe_slot_center(best_s)
+    let ax: f64 = if lx - c < 0.0f64 { c - lx } else { lx - c }
+    let ay: f64 = if ly - c < 0.0f64 { c - ly } else { ly - c }
+    let az: f64 = if lz - c < 0.0f64 { c - lz } else { lz - c }
+    let face: u8 = if ay >= ax && ay >= az && ay > 0.14f64 {
+        if ly > c { DIR_UP } else { DIR_DOWN }
+    } else if ax >= az && ax > 0.14f64 {
+        if lx > c { DIR_EAST } else { DIR_WEST }
+    } else if az > 0.14f64 {
+        if lz > c { DIR_SOUTH } else { DIR_NORTH }
+    } else {
+        DIR_NONE
+    }
+    .Some((best_s, face))
+}
+
+/// Returns `true` when an MI block at `nb` can connect to a pipe of `ps` on `nb_face`.
+@budget(max_heap_allocs: 0)
+pub fn pipe_can_connect_mi(cat: MiCatalog, w: MiWorld, nb: BlockCoord, nb_face: u8, kind: u8, tier: u8) -> u8 {
+    if world_find_machine(w, nb) is .Some(mi) {
+        let d: view MachineDef = cat.machines[w.machines[mi].def_idx.to_u64()]
+        if kind == PK_ITEM && (d.ii > 0u8 || d.io > 0u8) {
+            return if d.ii > 0u8 && d.io == 0u8 { PC_IN } else if d.io > 0u8 && d.ii == 0u8 { PC_OUT } else { PC_IN_OUT }
+        }
+        if kind == PK_FLUID && (d.fi > 0u8 || d.fo > 0u8 || d.kind == MK_LARGE_TANK_HATCH) {
+            return if d.fi > 0u8 && d.fo == 0u8 { PC_IN } else if d.fo > 0u8 && d.fi == 0u8 { PC_OUT } else { PC_IN_OUT }
+        }
+        if kind == PK_CABLE {
+            let (ci, co) = mach_energy_io(cat, w.machines[mi], nb_face, tier)
+            if ci && co { return PC_IN_OUT }
+            if ci { return PC_IN }
+            if co { return PC_OUT }
+        }
+        return PC_NONE
+    }
+    if world_find_storage(w, nb) is .Some(si) {
+        let is_t: bool = cat.storages[w.storages[si].spec_idx.to_u64()].is_tank
+        if (kind == PK_FLUID && is_t) || (kind == PK_ITEM && !is_t) { return PC_IN_OUT }
+        return PC_NONE
+    }
+    if world_find_special(w, nb) is .Some(spi) {
+        if w.specials[spi].kind == 0u8 { return PC_IN } // trash_can
+        if w.specials[spi].kind == 1u8 && kind == PK_CABLE { return PC_OUT } // creative_storage_unit
+    }
+    PC_NONE
+}
+
+/// Auto-connects `w.pipes[pi]` to adjacent matching pipes and MI endpoints (preserves manual `PC_IN/OUT/IN_OUT`).
+@budget(max_heap_allocs: 0)
+pub fn pipe_refresh_connections(cat: MiCatalog, mut w: MiWorld, pi: u64) {
+    if pi >= w.pipes.len() { return }
+    let pos: BlockCoord = w.pipes[pi].pos
+    let s: u64 = 0u64
+    while s < 3u64 {
+        let pt: u8 = w.pipes[pi].slots[s].pipe_type
+        if pt != PIPE_NONE && pt.to_u64() < cat.pipes.len() {
+            let pk: u8 = cat.pipes[pt.to_u64()].kind
+            let tier: u8 = cat.pipes[pt.to_u64()].tier
+            let f: u8 = 0u8
+            while f < 6u8 {
+                let nb: BlockCoord = coord_step(pos, f)
+                let opp: u8 = dir_opp(f)
+                let cur: u8 = w.pipes[pi].slots[s].conns[f.to_u64()].mode
+                if world_find_pipe(w, nb) is .Some(npi) {
+                    if pipe_find_slot(w.pipes[npi], pt) is .Some(ns) {
+                        w.pipes[pi].slots[s].conns[f.to_u64()].mode = PC_PIPE
+                        w.pipes[npi].slots[ns].conns[opp.to_u64()].mode = PC_PIPE
+                    } else if cur == PC_PIPE {
+                        w.pipes[pi].slots[s].conns[f.to_u64()].mode = PC_NONE
+                    }
+                } else {
+                    let want: u8 = pipe_can_connect_mi(cat, w, nb, opp, pk, tier)
+                    if want != PC_NONE {
+                        if cur == PC_NONE || cur == PC_PIPE {
+                            w.pipes[pi].slots[s].conns[f.to_u64()].mode = want
+                        }
+                    } else if cur == PC_PIPE {
+                        w.pipes[pi].slots[s].conns[f.to_u64()].mode = PC_NONE
+                    }
+                }
+                f += 1u8
+            }
+        }
+        s += 1u64
+    }
+    w.pipe_rev += 1u64
+}
+
+/// Refreshes all pipe blocks adjacent to `pos` (called when a machine/storage/pipe is placed or broken).
+@budget(max_heap_allocs: 0)
+pub fn pipe_refresh_neighbors(cat: MiCatalog, mut w: MiWorld, pos: BlockCoord) {
+    let f: u8 = 0u8
+    while f < 6u8 {
+        let nb: BlockCoord = coord_step(pos, f)
+        if world_find_pipe(w, nb) is .Some(npi) {
+            pipe_refresh_connections(cat, mut w, npi)
+        }
+        f += 1u8
+    }
+}
+
+/// One endpoint discovered during a pipe-network BFS.
+@derive(Copy, Eq)
+pub struct PipeEp {
+    /// Pipe block index in `w.pipes`.
+    pub pi: u32
+    /// Slot index (`0..3`).
+    pub slot: u8
+    /// Face pointing toward the target block (`0..6`).
+    pub face: u8
+    /// Connection mode (`PC_IN`, `PC_OUT`, `PC_IN_OUT`).
+    pub mode: u8
+    /// Target block coordinate.
+    pub target: BlockCoord
+    /// Priority (insert or extract).
+    pub prio: i32
+}
+
+/// Reusable scratch buffers for zero-allocation steady-state pipe-network ticks.
+pub struct PipeScratch {
+    /// Visited bit/stamp per `(pipe_idx * 3 + slot)`.
+    pub visited: Vec<u32>
+    /// Current BFS stamp.
+    pub stamp: u32
+    /// BFS queue of `(pipe_idx, slot)`.
+    pub queue: Vec<(u32, u8)>
+    /// Discovered extract endpoints.
+    pub srcs: Vec<PipeEp>
+    /// Discovered insert endpoints.
+    pub dsts: Vec<PipeEp>
+}
+
+/// Creates a pre-sized `PipeScratch`.
+pub fn PipeScratch.new() -> PipeScratch {
+    PipeScratch {
+        visited: Vec.with_capacity<u32>(256u64),
+        stamp: 1u32,
+        queue: Vec.with_capacity< (u32, u8) >(128u64),
+        srcs: Vec.with_capacity<PipeEp>(64u64),
+        dsts: Vec.with_capacity<PipeEp>(64u64),
+    }
+}
+
+/// Ensures `sc.visited` covers `w.pipes.len() * 3` entries (only allocates when pipe count grows).
+pub fn pipe_scratch_prepare(mut sc: PipeScratch, pipe_blocks: u64) {
+    let need: u64 = pipe_blocks * 3u64
+    while sc.visited.len() < need { sc.visited.push(0u32) }
+    sc.stamp += 1u32
+    if sc.stamp == 0u32 {
+        let i: u64 = 0u64
+        while i < sc.visited.len() { sc.visited[i] = 0u32; i += 1u64 }
+        sc.stamp = 1u32
+    }
+}
+
+/// Collects the connected component of `(start_pi, start_s)` into `sc.queue`, `sc.srcs`, `sc.dsts`.
+pub fn pipe_bfs(w: MiWorld, start_pi: u64, start_s: u64, mut sc: PipeScratch) {
+    sc.queue.clear()
+    sc.srcs.clear()
+    sc.dsts.clear()
+    let pt: u8 = w.pipes[start_pi].slots[start_s].pipe_type
+    if pt == PIPE_NONE { return }
+    let st: u32 = sc.stamp
+    sc.visited[start_pi * 3u64 + start_s] = st
+    sc.queue.push((start_pi.to_u32(), start_s.to_u8()))
+    let head: u64 = 0u64
+    while head < sc.queue.len() {
+        let (pi_u, s_u) = sc.queue[head]
+        head += 1u64
+        let pi: u64 = pi_u.to_u64()
+        let s: u64 = s_u.to_u64()
+        let pos: BlockCoord = w.pipes[pi].pos
+        let f: u8 = 0u8
+        while f < 6u8 {
+            let cn: PipeConn = w.pipes[pi].slots[s].conns[f.to_u64()]
+            if cn.mode == PC_PIPE {
+                let nb: BlockCoord = coord_step(pos, f)
+                if world_find_pipe(w, nb) is .Some(npi) {
+                    if pipe_find_slot(w.pipes[npi], pt) is .Some(ns) {
+                        let vi: u64 = npi * 3u64 + ns
+                        if sc.visited[vi] != st {
+                            sc.visited[vi] = st
+                            sc.queue.push((npi.to_u32(), ns.to_u8()))
+                        }
+                    }
+                }
+            } else if cn.mode == PC_IN || cn.mode == PC_OUT || cn.mode == PC_IN_OUT {
+                let nb: BlockCoord = coord_step(pos, f)
+                if cn.mode == PC_OUT || cn.mode == PC_IN_OUT {
+                    sc.srcs.push(PipeEp { pi: pi_u, slot: s_u, face: f, mode: cn.mode, target: nb, prio: cn.ext_prio })
+                }
+                if cn.mode == PC_IN || cn.mode == PC_IN_OUT {
+                    sc.dsts.push(PipeEp { pi: pi_u, slot: s_u, face: f, mode: cn.mode, target: nb, prio: cn.ins_prio })
+                }
+            }
+            f += 1u8
+        }
+    }
+}
+
+/// Ticks all internal MI-to-MI pipe networks (items every 60 ticks, fluids & cables every tick).
+pub fn world_tick_pipes_internal(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: PipeScratch, tick: u64) {
+    if w.pipes.is_empty() { return }
+    pipe_scratch_prepare(mut sc, w.pipes.len())
+    let do_items: bool = (tick % ITEM_PIPE_TICK_RATE) == 0u64
+    let st: u32 = sc.stamp
+
+    let pi: u64 = 0u64
+    while pi < w.pipes.len() {
+        let s: u64 = 0u64
+        while s < 3u64 {
+            let pt: u8 = w.pipes[pi].slots[s].pipe_type
+            if pt != PIPE_NONE && sc.visited[pi * 3u64 + s] != st && pt.to_u64() < cat.pipes.len() {
+                let pk: u8 = cat.pipes[pt.to_u64()].kind
+                let tier: u8 = cat.pipes[pt.to_u64()].tier
+                if pk == PK_ITEM && !do_items {
+                    sc.visited[pi * 3u64 + s] = st
+                } else {
+                    pipe_bfs(w, pi, s, mut sc)
+                    if pk == PK_CABLE {
+                        tick_cable_net(cat, mut w, sc, tier)
+                    } else if pk == PK_FLUID {
+                        sort_eps_desc(mut sc.srcs)
+                        sort_eps_desc(mut sc.dsts)
+                        tick_fluid_net(cat, mut w, sc)
+                    } else if pk == PK_ITEM {
+                        tick_item_net(cat, cfg, mut w, mut sc)
+                    }
+                }
+            }
+            s += 1u64
+        }
+        pi += 1u64
+    }
+}
+
+priv fn tick_cable_net(cat: MiCatalog, mut w: MiWorld, sc: PipeScratch, tier: u8) {
+    let n: u64 = sc.queue.len()
+    if n == 0u64 { return }
+    let max_tr: i64 = tier_max_transfer(tier)
+    let net_cap: i64 = n.to_i64() * max_tr
+    let net_eu: i64 = 0i64
+    let i: u64 = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        net_eu += w.pipes[pi.to_u64()].slots[s.to_u64()].eu
+        i += 1u64
+    }
+    // Extract up to min(max_tr, net_cap - net_eu).
+    let ext_rem: i64 = if max_tr < net_cap - net_eu { max_tr } else { net_cap - net_eu }
+    i = 0u64
+    while i < sc.srcs.len() && ext_rem > 0i64 {
+        let ep: PipeEp = sc.srcs[i]
+        let got: i64 = world_extract_eu_at(cat, mut w, ep.target, dir_opp(ep.face), tier, ext_rem, false)
+        net_eu += got
+        ext_rem -= got
+        i += 1u64
+    }
+    // Insert up to min(max_tr, net_eu), balanced across targets.
+    let ins_rem: i64 = if max_tr < net_eu { max_tr } else { net_eu }
+    let dn: u64 = sc.dsts.len()
+    if dn > 0u64 && ins_rem > 0i64 {
+        let share: i64 = if ins_rem / dn.to_i64() > 0i64 { ins_rem / dn.to_i64() } else { ins_rem }
+        let pass: u32 = 0u32
+        while pass < 2u32 && ins_rem > 0i64 {
+            i = 0u64
+            while i < dn && ins_rem > 0i64 {
+                let ep: PipeEp = sc.dsts[i]
+                let want: i64 = if pass == 0u32 && share < ins_rem { share } else { ins_rem }
+                let put: i64 = world_insert_eu_at(cat, mut w, ep.target, dir_opp(ep.face), tier, want, false)
+                net_eu -= put
+                ins_rem -= put
+                i += 1u64
+            }
+            pass += 1u32
+        }
+    }
+    // Redistribute remaining EU evenly with exact conservation.
+    let rem_nodes: i64 = n.to_i64()
+    i = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        let give: i64 = net_eu / rem_nodes
+        w.pipes[pi.to_u64()].slots[s.to_u64()].eu = give
+        net_eu -= give
+        rem_nodes -= 1i64
+        i += 1u64
+    }
+}
+
+priv fn tick_fluid_net(cat: MiCatalog, mut w: MiWorld, sc: PipeScratch) {
+    let n: u64 = sc.queue.len()
+    if n == 0u64 { return }
+    let net_cap: i64 = n.to_i64() * FLUID_PIPE_NODE_CAP
+    let net_amt: i64 = 0i64
+    let net_fh: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        let sl: PipeSlot = w.pipes[pi.to_u64()].slots[s.to_u64()]
+        if sl.fluid_amt > 0i64 && sl.fluid_hash != 0u64 {
+            if net_fh == 0u64 { net_fh = sl.fluid_hash }
+            if sl.fluid_hash == net_fh { net_amt += sl.fluid_amt }
+        }
+        i += 1u64
+    }
+    // Extract from sources.
+    let ext_rem: i64 = net_cap - net_amt
+    i = 0u64
+    while i < sc.srcs.len() && ext_rem > 0i64 {
+        let ep: PipeEp = sc.srcs[i]
+        let (fh, got) = world_extract_fluid_at(cat, mut w, ep.target, net_fh, ext_rem, false)
+        if got > 0i64 {
+            if net_fh == 0u64 { net_fh = fh }
+            net_amt += got
+            ext_rem -= got
+        }
+        i += 1u64
+    }
+    // Insert into destinations (balanced across matching priority, highest priority first).
+    if net_fh != 0u64 && net_amt > 0i64 && !sc.dsts.is_empty() {
+        let dn: u64 = sc.dsts.len()
+        let share: i64 = if net_amt / dn.to_i64() > 0i64 { net_amt / dn.to_i64() } else { net_amt }
+        let pass: u32 = 0u32
+        while pass < 2u32 && net_amt > 0i64 {
+            i = 0u64
+            while i < dn && net_amt > 0i64 {
+                let ep: PipeEp = sc.dsts[i]
+                let want: i64 = if pass == 0u32 && share < net_amt { share } else { net_amt }
+                let put: i64 = world_insert_fluid_at(cat, mut w, ep.target, net_fh, want, false)
+                net_amt -= put
+                i += 1u64
+            }
+            pass += 1u32
+        }
+    }
+    // Redistribute remaining fluid evenly with exact conservation.
+    let rem_nodes: i64 = n.to_i64()
+    i = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        let give: i64 = net_amt / rem_nodes
+        w.pipes[pi.to_u64()].slots[s.to_u64()].fluid_amt = give
+        w.pipes[pi.to_u64()].slots[s.to_u64()].fluid_hash = if give > 0i64 { net_fh } else { 0u64 }
+        net_amt -= give
+        rem_nodes -= 1i64
+        i += 1u64
+    }
+}
+
+priv fn sort_eps_asc(mut v: Vec<PipeEp>) {
+    let i: u64 = 1u64
+    while i < v.len() {
+        let key: PipeEp = v[i]
+        let j: u64 = i
+        while j > 0u64 && v[j - 1u64].prio > key.prio {
+            v[j] = v[j - 1u64]
+            j -= 1u64
+        }
+        v[j] = key
+        i += 1u64
+    }
+}
+
+priv fn sort_eps_desc(mut v: Vec<PipeEp>) {
+    let i: u64 = 1u64
+    while i < v.len() {
+        let key: PipeEp = v[i]
+        let j: u64 = i
+        while j > 0u64 && v[j - 1u64].prio < key.prio {
+            v[j] = v[j - 1u64]
+            j -= 1u64
+        }
+        v[j] = key
+        i += 1u64
+    }
+}
+
+priv fn tick_item_net(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: PipeScratch) {
+    if sc.srcs.is_empty() || sc.dsts.is_empty() { return }
+    // Lower extract priority extracts first; higher insert priority receives first; require dst.prio >= src.prio.
+    sort_eps_asc(mut sc.srcs)
+    sort_eps_desc(mut sc.dsts)
+    let si: u64 = 0u64
+    while si < sc.srcs.len() {
+        let src: PipeEp = sc.srcs[si]
+        let scn: PipeConn = w.pipes[src.pi.to_u64()].slots[src.slot.to_u64()].conns[src.face.to_u64()]
+        let bonus: i64 = if scn.upgrade.is_empty() { 0i64 } else { cat_motor_bonus(cat, scn.upgrade.item_hash) * scn.upgrade.count.to_i64() }
+        let budget_i: i64 = cfg.base_item_pipe_transfer.to_i64() + bonus
+        let budget: u32 = if budget_i > 65536i64 { 65536u32 } else if budget_i <= 0i64 { 0u32 } else { budget_i.to_u32() }
+        if budget > 0u32 {
+            let peek: MiStack = world_extract_item_at(cat, mut w, src.target, 0u64, 0u32, budget, true)
+            if !peek.is_empty() && pipe_filter_allows(scn, peek.item_hash) {
+                let rem: u32 = peek.count
+                let di: u64 = 0u64
+                while di < sc.dsts.len() && rem > 0u32 {
+                    let dst: PipeEp = sc.dsts[di]
+                    if dst.target != src.target && dst.prio >= src.prio {
+                        let dcn: PipeConn = w.pipes[dst.pi.to_u64()].slots[dst.slot.to_u64()].conns[dst.face.to_u64()]
+                        if pipe_filter_allows(dcn, peek.item_hash) {
+                            let can: u32 = world_insert_item_at(cat, mut w, dst.target, peek.item_hash, peek.meta_id, rem, true)
+                            if can > 0u32 {
+                                let got: MiStack = world_extract_item_at(cat, mut w, src.target, peek.item_hash, peek.meta_id, can, false)
+                                if !got.is_empty() {
+                                    let _ = world_insert_item_at(cat, mut w, dst.target, got.item_hash, got.meta_id, got.count, false)
+                                    rem -= got.count
+                                }
+                            }
+                        }
+                    }
+                    di += 1u64
+                }
+            }
+        }
+        si += 1u64
+    }
+}

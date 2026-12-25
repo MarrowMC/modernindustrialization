@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pCp",
+    "rHr",
+    "mcm"
+  ],
+  "key": {
+    "C": "modern_industrialization:analog_circuit",
+    "m": "modern_industrialization:motor",
+    "H": "modern_industrialization:basic_machine_hull",
+    "p": "#modern_industrialization:fluid_pipes",
+    "r": "modern_industrialization:tin_rotor",
+    "c": "modern_industrialization:tin_cable"
+  },
+  "result": {
+    "id": "modern_industrialization:lv_steam_turbine"
+  }
+}

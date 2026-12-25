@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "frf",
+    "PHP",
+    "pcp"
+  ],
+  "key": {
+    "f": "#modern_industrialization:fluid_pipes",
+    "H": "modern_industrialization:basic_machine_hull",
+    "p": "modern_industrialization:tin_cable",
+    "P": "modern_industrialization:pump",
+    "c": "modern_industrialization:analog_circuit",
+    "r": "modern_industrialization:tin_rotor"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_water_pump"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "BBB",
+    "BFB",
+    "BBB"
+  ],
+  "key": {
+    "B": "modern_industrialization:fire_clay_bricks",
+    "F": "minecraft:blast_furnace"
+  },
+  "result": {
+    "id": "modern_industrialization:steam_blast_furnace"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "###",
+    "#b#",
+    "###"
+  ],
+  "key": {
+    "#": "#c:plates/aluminum",
+    "b": "#c:barrels/wooden"
+  },
+  "result": {
+    "id": "modern_industrialization:aluminum_barrel"
+  }
+}

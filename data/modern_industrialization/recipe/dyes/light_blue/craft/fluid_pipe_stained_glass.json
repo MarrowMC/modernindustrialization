@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "CCC",
+    "rPr",
+    "CCC"
+  ],
+  "key": {
+    "C": "modern_industrialization:bronze_curved_plate",
+    "P": "minecraft:light_blue_stained_glass_pane",
+    "r": "modern_industrialization:copper_rotor"
+  },
+  "result": {
+    "id": "modern_industrialization:light_blue_fluid_pipe",
+    "count": 16
+  }
+}

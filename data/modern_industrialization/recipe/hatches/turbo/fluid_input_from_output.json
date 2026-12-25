@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "U"
+  ],
+  "key": {
+    "U": "modern_industrialization:turbo_fluid_output_hatch"
+  },
+  "result": {
+    "id": "modern_industrialization:turbo_fluid_input_hatch"
+  }
+}

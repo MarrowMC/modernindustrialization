@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smelting",
+  "cookingtime": 500,
+  "experience": 0,
+  "ingredient": "minecraft:water_bucket",
+  "result": {
+    "id": "modern_industrialization:steam_bucket"
+  }
+}

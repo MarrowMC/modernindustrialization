@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ccc",
+    "mrm",
+    "pCr"
+  ],
+  "key": {
+    "m": "modern_industrialization:motor",
+    "r": "#c:rods/steel",
+    "c": "modern_industrialization:tin_cable",
+    "p": "modern_industrialization:piston",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:robot_arm"
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "pCp",
+    "cHc",
+    "pCp"
+  ],
+  "key": {
+    "p": "modern_industrialization:piston",
+    "H": "modern_industrialization:basic_machine_hull",
+    "c": "modern_industrialization:tin_cable",
+    "C": "modern_industrialization:analog_circuit"
+  },
+  "result": {
+    "id": "modern_industrialization:electric_compressor"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    " P ",
+    "wSw",
+    " P "
+  ],
+  "key": {
+    "P": "#c:plates/gold",
+    "w": "modern_industrialization:copper_wire",
+    "S": "modern_industrialization:rubber_sheet"
+  },
+  "result": {
+    "id": "modern_industrialization:capacitor"
+  }
+}

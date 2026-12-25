@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "bRb",
+    "R R",
+    "bRb"
+  ],
+  "key": {
+    "R": "#c:rods/invar",
+    "b": "modern_industrialization:invar_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:invar_ring",
+    "count": 2
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ggg",
+    "rcr",
+    "ibi"
+  ],
+  "key": {
+    "g": "minecraft:glass_pane",
+    "c": "modern_industrialization:capacitor",
+    "r": "modern_industrialization:resistor",
+    "b": "modern_industrialization:analog_circuit_board",
+    "i": "modern_industrialization:inductor"
+  },
+  "result": {
+    "id": "modern_industrialization:config_card"
+  }
+}

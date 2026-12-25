@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "ppp",
+    "pfp",
+    "sss"
+  ],
+  "key": {
+    "f": "minecraft:furnace",
+    "p": "#c:plates/steel",
+    "s": "minecraft:smooth_stone"
+  },
+  "result": {
+    "id": "minecraft:blast_furnace",
+    "count": 2
+  }
+}

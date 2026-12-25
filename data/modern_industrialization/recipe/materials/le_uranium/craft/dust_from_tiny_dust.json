@@ -1,0 +1,15 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xxx",
+    "xyx",
+    "xxx"
+  ],
+  "key": {
+    "x": "#c:tiny_dusts/le_uranium",
+    "y": "modern_industrialization:le_uranium_tiny_dust"
+  },
+  "result": {
+    "id": "modern_industrialization:le_uranium_dust"
+  }
+}

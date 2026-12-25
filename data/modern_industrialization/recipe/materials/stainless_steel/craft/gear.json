@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "PbP",
+    "bRb",
+    "PbP"
+  ],
+  "key": {
+    "P": "#c:plates/stainless_steel",
+    "R": "modern_industrialization:stainless_steel_ring",
+    "b": "modern_industrialization:stainless_steel_bolt"
+  },
+  "result": {
+    "id": "modern_industrialization:stainless_steel_gear"
+  }
+}

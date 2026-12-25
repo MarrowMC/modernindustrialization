@@ -1,0 +1,28 @@
+{
+  "parent": "modern_industrialization:stainless_steel_ingot",
+  "criteria": {
+    "buildMultiblock": {
+      "conditions": {
+        "tag": "modern_industrialization:electric_blast_furnace#kanthal_coil"
+      },
+      "trigger": "modern_industrialization:built_multiblock"
+    }
+  },
+  "display": {
+    "description": {
+      "translate": "advancements.modern_industrialization.kanthal_coil.description"
+    },
+    "icon": {
+      "id": "modern_industrialization:kanthal_coil"
+    },
+    "title": {
+      "translate": "advancements.modern_industrialization.kanthal_coil"
+    }
+  },
+  "requirements": [
+    [
+      "buildMultiblock"
+    ]
+  ],
+  "sends_telemetry_event": true
+}

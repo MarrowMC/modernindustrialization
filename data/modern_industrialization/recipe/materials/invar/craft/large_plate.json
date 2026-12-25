@@ -1,0 +1,13 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "xx",
+    "xx"
+  ],
+  "key": {
+    "x": "#c:plates/invar"
+  },
+  "result": {
+    "id": "modern_industrialization:invar_large_plate"
+  }
+}

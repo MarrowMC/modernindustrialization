@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "fdd",
+    "PDd",
+    "bPf"
+  ],
+  "key": {
+    "P": "modern_industrialization:iron_large_plate",
+    "f": "minecraft:furnace",
+    "b": "minecraft:bucket",
+    "d": "minecraft:diamond",
+    "D": "modern_industrialization:copper_drill_head"
+  },
+  "result": {
+    "id": "modern_industrialization:steam_mining_drill"
+  }
+}

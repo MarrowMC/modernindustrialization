@@ -1,0 +1,16 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "x x",
+    "xxx",
+    "xxx"
+  ],
+  "key": {
+    "x": [
+      "modern_industrialization:iron_ring"
+    ]
+  },
+  "result": {
+    "id": "minecraft:chainmail_chestplate"
+  }
+}

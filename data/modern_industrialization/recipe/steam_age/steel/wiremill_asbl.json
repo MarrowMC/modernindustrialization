@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "GpG",
+    "rHr",
+    "GpG"
+  ],
+  "key": {
+    "G": "#c:gears/bronze",
+    "H": "modern_industrialization:steel_machine_casing",
+    "p": "#modern_industrialization:fluid_pipes",
+    "r": "modern_industrialization:bronze_rotor"
+  },
+  "result": {
+    "id": "modern_industrialization:steel_wiremill"
+  }
+}

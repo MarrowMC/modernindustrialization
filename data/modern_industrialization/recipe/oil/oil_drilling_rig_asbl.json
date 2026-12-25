@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "pattern": [
+    "LGL",
+    "PHP",
+    "LpL"
+  ],
+  "key": {
+    "L": "modern_industrialization:steel_large_plate",
+    "G": "modern_industrialization:electronic_circuit",
+    "P": "modern_industrialization:large_pump",
+    "H": "modern_industrialization:advanced_machine_hull",
+    "p": "#modern_industrialization:fluid_pipes"
+  },
+  "result": {
+    "id": "modern_industrialization:oil_drilling_rig"
+  }
+}
