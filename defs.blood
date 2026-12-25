@@ -553,6 +553,10 @@ pub fn register_content(mut b: content.ContentPackBuilder) {
         "entity.minecraft.villager.modern_industrialization.industrialist",
         "1=modern_industrialization:industrialist/level_1,2=modern_industrialization:industrialist/level_2,3=modern_industrialization:industrialist/level_3,4=modern_industrialization:industrialist/level_4,5=modern_industrialization:industrialist/level_5",
     )
+    let _: bool = b.set_villager_hero_gift(
+        MI_NS, "industrialist",
+        "modern_industrialization:gameplay/hero_of_the_village/industrialist_gift",
+    )
 }
 
 /// Builds the standalone BLAKE3-sealed `MCNT` content pack bytes for unit tests.

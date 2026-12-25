@@ -3143,7 +3143,25 @@ pub fn on_combat_damage() needs { marrow.Core, marrow.WorldRead, marrow.WorldWri
     }
 }
 
-/// Dynamic `PortBus` (`.PortIo`) hook for items, fluids, and EU<->FE energy.
+@budget(max_heap_allocs: 0)
+priv fn is_dynamic_tool(cat: MiCatalog, h: u64) -> bool {
+    h != 0u64 && (h == cat.h_steam_drill || h == cat.h_diesel_drill || h == cat.h_diesel_chainsaw)
+}
+
+/// Anvil evaluation hook: blocks combining or enchanting `DynamicToolItem`s in both Survival and
+/// Creative modes (including modded enchantments), while allowing rename-only when the other slot is empty.
+pub fn on_anvil_eval(ev: marrow.AnvilEvalEvent) needs { marrow.Core, marrow.WorldWrite } {
+    if marrow.stack_handle_is_empty(ev.left) || marrow.stack_handle_is_empty(ev.right) { return }
+    let .Some(lease) = hk_claim() else { return }
+    defer marrow.state_release<MiAnchor>(move lease)
+    let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+    if is_dynamic_tool(sl[0u64].cat, ev.left.key.bits) || is_dynamic_tool(sl[0u64].cat, ev.right.key.bits) {
+        let _ = marrow.WorldWrite.anvil_set_result(marrow.stack_handle_empty(), 0i32, 0i32)
+        marrow.Core.cancel_event()
+    }
+}
+
+/// Synchronous `PortBus` I/O hook for item, fluid, and energy endpoints.
 pub fn on_port_io() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Save } {
     let .Some(req) = marrow.WorldWrite.port_io_request() else { return }
     let .Some(lease) = hk_claim() else { return }
