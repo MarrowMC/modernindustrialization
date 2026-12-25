@@ -103,9 +103,14 @@ priv fn put_u64_key(mut p: component.ComponentPatch, key: str, v: u64) {
     component.ComponentPatch.set_key(mut p, key, b)
 }
 
-priv fn merge_patch(base_meta: u32, p: component.ComponentPatch) -> u32 needs { marrow.WorldWrite } {
+priv fn merge_patch_try(base_meta: u32, p: component.ComponentPatch) -> u32 needs { marrow.WorldWrite } {
+    if base_meta == META_ID_INVALID { return META_ID_INVALID }
     let raw: Vec<u8> = component.encode_patch(p)
-    let nm: u32 = marrow.WorldWrite.component_merge(base_meta, raw.view_of())
+    marrow.WorldWrite.component_merge(base_meta, raw.view_of())
+}
+
+priv fn merge_patch(base_meta: u32, p: component.ComponentPatch) -> u32 needs { marrow.WorldWrite } {
+    let nm: u32 = merge_patch_try(base_meta, p)
     if nm == META_ID_INVALID { base_meta } else { nm }
 }
 
@@ -161,8 +166,15 @@ pub fn comp_read_fluid(cat: MiCatalog, meta_id: u32) -> FluidItemData needs { ma
     }
 }
 
-/// Writes `FluidItemData` (plus `MITD` color key) onto `base_meta`.
-pub fn comp_write_fluid(cat: MiCatalog, base_meta: u32, d: FluidItemData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+/// Writes a single 4-byte LE `u32` `MCP1` component, returning `META_ID_INVALID` on host failure.
+pub fn comp_try_write_u32(base_meta: u32, key: str, v: u32) -> u32 needs { marrow.WorldWrite } {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    put_u32_key(mut p, key, v)
+    merge_patch_try(base_meta, p)
+}
+
+/// Writes `FluidItemData` (plus `MITD` color key) onto `base_meta`, returning `META_ID_INVALID` on host failure.
+pub fn comp_try_write_fluid(cat: MiCatalog, base_meta: u32, d: FluidItemData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
     if clear_if_empty && (d.fluid_hash == 0u64 || (d.amount <= 0i64 && !d.locked)) {
         return component.META_ID_EMPTY
     }
@@ -174,7 +186,13 @@ pub fn comp_write_fluid(cat: MiCatalog, base_meta: u32, d: FluidItemData, clear_
     put_u64_key(mut p, KEY_FLUID_AMT, amt)
     put_u32_key(mut p, KEY_FLUID_COL, rgb & 0x00FF_FFFFu32)
     put_u32_key(mut p, KEY_LOCKED, if d.locked { 1u32 } else { 0u32 })
-    merge_patch(base_meta, p)
+    merge_patch_try(base_meta, p)
+}
+
+/// Writes `FluidItemData` (plus `MITD` color key) onto `base_meta`.
+pub fn comp_write_fluid(cat: MiCatalog, base_meta: u32, d: FluidItemData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+    let nm: u32 = comp_try_write_fluid(cat, base_meta, d, clear_if_empty)
+    if nm == META_ID_INVALID { base_meta } else { nm }
 }
 
 /// Reads `ItemStoreData` from `meta_id`.
@@ -183,15 +201,16 @@ pub fn comp_read_item_store(cat: MiCatalog, meta_id: u32) -> ItemStoreData needs
     let im: u32 = comp_read_u32(meta_id, cat.c_item_meta)
     let amt: i64 = comp_read_i64_nn(meta_id, cat.c_item_amt)
     let lk: bool = comp_read_u32(meta_id, cat.c_locked) != 0u32
-    if ih == 0u64 || (amt <= 0i64 && !lk) {
+    if ih == 0u64 || im == META_ID_INVALID || (amt <= 0i64 && !lk) {
         ItemStoreData { item_hash: 0u64, meta_id: 0u32, amount: 0i64, locked: false }
     } else {
         ItemStoreData { item_hash: ih, meta_id: im, amount: if amt < 0i64 { 0i64 } else { amt }, locked: lk }
     }
 }
 
-/// Writes `ItemStoreData` onto `base_meta`.
-pub fn comp_write_item_store(base_meta: u32, d: ItemStoreData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+/// Writes `ItemStoreData` onto `base_meta`, returning `META_ID_INVALID` on host failure or invalid inner meta.
+pub fn comp_try_write_item_store(base_meta: u32, d: ItemStoreData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+    if d.meta_id == META_ID_INVALID { return META_ID_INVALID }
     if clear_if_empty && (d.item_hash == 0u64 || (d.amount <= 0i64 && !d.locked)) {
         return component.META_ID_EMPTY
     }
@@ -202,7 +221,39 @@ pub fn comp_write_item_store(base_meta: u32, d: ItemStoreData, clear_if_empty: b
     put_u32_key(mut p, KEY_ITEM_META, if ih == 0u64 { 0u32 } else { d.meta_id })
     put_u64_key(mut p, KEY_ITEM_AMT, amt)
     put_u32_key(mut p, KEY_LOCKED, if d.locked { 1u32 } else { 0u32 })
-    merge_patch(base_meta, p)
+    merge_patch_try(base_meta, p)
+}
+
+/// Writes `ItemStoreData` onto `base_meta`.
+pub fn comp_write_item_store(base_meta: u32, d: ItemStoreData, clear_if_empty: bool) -> u32 needs { marrow.WorldWrite } {
+    let nm: u32 = comp_try_write_item_store(base_meta, d, clear_if_empty)
+    if nm == META_ID_INVALID { base_meta } else { nm }
+}
+
+/// Writes stored EU (and optional dynamic `max_eu`), returning `META_ID_INVALID` on host failure.
+pub fn comp_try_write_energy(base_meta: u32, eu: i64, max_eu: i64) -> u32 needs { marrow.WorldWrite } {
+    let p: component.ComponentPatch = component.ComponentPatch.new()
+    let c: i64 = if eu < 0i64 { 0i64 } else if max_eu > 0i64 && eu > max_eu { max_eu } else { eu }
+    put_u64_key(mut p, KEY_ENERGY, c.to_u64())
+    if max_eu >= 0i64 {
+        put_u64_key(mut p, KEY_ENERGY_MAX, max_eu.to_u64())
+    }
+    merge_patch_try(base_meta, p)
+}
+
+/// Writes `KEY_SILK_TOUCH` and syncs live `minecraft:enchantments` (Silk Touch I vs Fortune III / none) without glint.
+pub fn comp_write_tool_silk_touch(base_meta: u32, silk: bool, is_diesel: bool) -> u32 needs { marrow.WorldWrite } {
+    let m1: u32 = comp_try_write_u32(base_meta, KEY_SILK_TOUCH, if silk { 1u32 } else { 0u32 })
+    if m1 == META_ID_INVALID { return META_ID_INVALID }
+    let snbt: str = if silk {
+        "{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1},\"minecraft:enchantment_glint_override\":false}"
+    } else if is_diesel {
+        "{\"minecraft:enchantments\":{\"minecraft:fortune\":3},\"minecraft:enchantment_glint_override\":false}"
+    } else {
+        "{\"minecraft:enchantments\":{},\"minecraft:enchantment_glint_override\":false}"
+    }
+    let ms: u32 = marrow.WorldWrite.component_intern_snbt(m1, marrow.SNBT_ITEM_COMPONENTS, snbt)
+    if ms == META_ID_INVALID { m1 } else { ms }
 }
 
 /// Writes stored EU (and optional dynamic `max_eu`) onto `base_meta`.

@@ -10,8 +10,8 @@ namespace modernindustrialization
 // 3. Tank & Large Tank 3D fluid level (runtime-loaded vanilla `water_still` / `lava_still`
 //    tinted by `cat_fluid_color`, gas fills from top, minimum visible sliver).
 // 4. Barrel 3D item icon + crisp quantity text on all 4 horizontal faces.
-// 5. Multiblock in-world error/missing-block & valid-hatch-slot overlay when holding
-//    a wrench or hatch (full textured `BlockState` hologram tracked in `GAP-BG2-03`).
+// 5. Multiblock in-world translucent textured `BlockState` hologram (`Gpu.world_block_draw`),
+//    wrong-block highlight, and valid-hatch-slot overlay when holding a wrench or hatch.
 
 priv const RND_MAX_PNG: u64 = 262_144u64
 priv const RND_MAX_DIST_SQ: f64 = 4096.0f64 // 64 blocks
@@ -188,6 +188,10 @@ pub struct MiRenderCache {
     pub world_items: Vec<marrow.WorldItemInstance>
     /// Barrel 3D text.
     pub world_text: marrow.WorldTextBuilder
+    /// Translucent textured `BlockState` multiblock hologram instances.
+    pub world_blocks: Vec<marrow.WorldBlockInstance>
+    /// Cached `BlockState` IDs for `MB_*` palette entries (`0..23`).
+    pub mb_sids: [u32; 23]
     /// Wireframe lines.
     pub lines: Vec<marrow.BeamSegment>
     /// Last `w.pipe_rev` synced to `Gpu.set_block_mimic`.
@@ -208,6 +212,8 @@ pub fn MiRenderCache.new() -> MiRenderCache {
         b_water: MiVfxBatch.new(), b_lava: MiVfxBatch.new(),
         world_items: Vec.new<marrow.WorldItemInstance>(),
         world_text: marrow.WorldTextBuilder.new(),
+        world_blocks: Vec.new<marrow.WorldBlockInstance>(),
+        mb_sids: [0u32; 23],
         lines: Vec.new<marrow.BeamSegment>(),
         last_camo_rev: std.u64.MAX,
         hover_mb_label: "",
@@ -226,6 +232,7 @@ pub fn MiRenderCache.destroy(mut rc: MiRenderCache) needs { marrow.Gpu } {
     rc.tex_ov_out = 0u32; rc.tex_ov_eu = 0u32; rc.tex_ov_ia = 0u32; rc.tex_ov_fa = 0u32
     rc.tex_water = 0u32; rc.tex_lava = 0u32
     rc.loaded = false
+    rc.mb_sids = [0u32; 23]
     rc.last_camo_rev = std.u64.MAX
     let _ = marrow.Gpu.clear_block_mimics()
 }
@@ -349,6 +356,7 @@ pub fn render_world(
     rc.b_water.clear(); rc.b_lava.clear()
     rc.world_items.clear()
     rc.world_text.clear()
+    rc.world_blocks.clear()
     rc.lines.clear()
     rc.hover_mb_label = ""
 
@@ -469,7 +477,24 @@ pub fn render_world(
                             let er: MbError = m.mb_errors[ei]
                             let ex: f64 = er.pos.x.to_f64(); let ey: f64 = er.pos.y.to_f64(); let ez: f64 = er.pos.z.to_f64()
                             if er.missing {
-                                push_box(mut rc.b_white, cam, ex + 0.12f64, ey + 0.12f64, ez + 0.12f64, ex + 0.88f64, ey + 0.88f64, ez + 0.88f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0x38BDF8u32, 70u8)
+                                let midx: u64 = if er.member_id < 23u8 { er.member_id.to_u64() } else { 22u64 }
+                                let gsid: u32 = rc.mb_sids[midx]
+                                if gsid == 0u32 {
+                                    gsid = marrow.WorldRead.block_state_id(mb_member_block_id(er.member_id)) ?? 0u32
+                                    rc.mb_sids[midx] = gsid
+                                }
+                                if gsid != 0u32 && rc.world_blocks.len() < marrow.WORLD_BLOCK_MAX_PER_FRAME {
+                                    let inst: marrow.WorldBlockInstance = marrow.world_block_instance(
+                                        [ex + 0.125f64, ey + 0.125f64, ez + 0.125f64],
+                                        gsid,
+                                        0xD8F3_FFB0u32,
+                                        marrow.WORLD_BLOCK_FULLBRIGHT | marrow.WORLD_BLOCK_DEPTH_BIAS,
+                                    )
+                                    inst.scale = [0.75f32, 0.75f32, 0.75f32]
+                                    rc.world_blocks.push(inst)
+                                } else {
+                                    push_box(mut rc.b_white, cam, ex + 0.12f64, ey + 0.12f64, ez + 0.12f64, ex + 0.88f64, ey + 0.88f64, ez + 0.88f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0x38BDF8u32, 70u8)
+                                }
                                 push_wire_box(mut rc.lines, cam, ex + 0.02f64, ey + 0.02f64, ez + 0.02f64, ex + 0.98f64, ey + 0.98f64, ez + 0.98f64, 0x38BD_F8FFu32, true)
                             } else {
                                 push_box(mut rc.b_white, cam, ex - 0.01f64, ey - 0.01f64, ez - 0.01f64, ex + 1.01f64, ey + 1.01f64, ez + 1.01f64, 0.0f32, 0.0f32, 1.0f32, 1.0f32, 0xEF4444u32, 95u8)
@@ -571,6 +596,7 @@ pub fn render_world(
     flush_batch(rc.tex_ov_fa, 0u32, rc.b_ov_fa)
     flush_batch(rc.tex_water, rc.tex_white, rc.b_water)
     flush_batch(rc.tex_lava, rc.tex_white, rc.b_lava)
+    if !rc.world_blocks.is_empty() { let _ = marrow.Gpu.world_block_draw(rc.world_blocks.view_of()) }
     if !rc.world_items.is_empty() { let _ = marrow.Gpu.world_item_draw(rc.world_items.view_of()) }
     if !rc.world_text.cmds.is_empty() { let _ = marrow.Gpu.world_text_draw(rc.world_text.cmds.view_of(), rc.world_text.pool.view_of()) }
     if !rc.lines.is_empty() { marrow.Gpu.line_draw(rc.lines.view_of(), false) }

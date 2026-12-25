@@ -16,9 +16,9 @@ pub struct MiConfig {
     pub spawn_with_guidebook: bool
     /// Grant the MI Guidebook on respawn (default `true`).
     pub respawn_with_guidebook: bool
-    /// Enable compostable -> plant oil centrifuge recipes (default `true`; dynamic query blocked on `GAP-MI-03`).
+    /// Enable compostable -> plant oil centrifuge recipes via live `DataComponents.COMPOSTABLE` (default `true`).
     pub compostable_to_plant_oil: bool
-    /// Enable stonecutter -> cutting machine recipes (default `true`; dynamic query blocked on `GAP-MI-03`).
+    /// Enable stonecutter -> cutting machine recipes via live `RecipeType.STONECUTTING` (default `true`).
     pub stonecutter_to_cutting: bool
     /// Allow external `PortBus` energy to insert into MI machines (default `false`).
     pub bidirectional_energy: bool

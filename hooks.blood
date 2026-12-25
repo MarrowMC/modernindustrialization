@@ -33,6 +33,24 @@ pub struct PlayerGearState {
     pub glide: bool
     /// Latest jetpack input bitmask (`1`=up, `2`=forward, `4`=sneak).
     pub jp_mask: u8
+    /// Last synced `TRAIT_STAT_BREAK_SPEED_MULT` scalar (`1.0` = neutral).
+    pub break_mult: f32
+    /// Whether a per-position `player_set_break_speed_mult` override is active.
+    pub has_bpos: bool
+    /// Active per-position break-speed override coordinate.
+    pub bpos: BlockCoord
+    /// Active per-position break-speed multiplier.
+    pub bpos_mult: f32
+}
+
+/// Creates a default neutral `PlayerGearState` for `pid`.
+@budget(max_heap_allocs: 0)
+pub fn PlayerGearState.new(pid: u32) -> PlayerGearState {
+    PlayerGearState {
+        pid, flight: false, glide: false, jp_mask: 0u8,
+        break_mult: 1.0f32, has_bpos: false,
+        bpos: BlockCoord.new(0i32, 0i32, 0i32, 0i32), bpos_mult: 1.0f32,
+    }
 }
 
 /// Live mutable mod state stored on the heap behind `std.Box<MiLiveState>`.
@@ -93,6 +111,20 @@ pub struct MiLiveState {
     pub pipe_wl_sid: u32
     /// Last server tick a pipe was placed (prevents duplicate interact+useOn placement).
     pub last_pipe_tick: u64
+    /// Last `world.pipe_rev` synced to `WorldWrite.set_block_shape`.
+    pub last_shape_rev: u64
+    /// Last pipe block whose `pick_item_hash` was updated from player aim.
+    pub last_pick_pos: BlockCoord
+    /// Last `pick_item_hash` pushed for `last_pick_pos`.
+    pub last_pick_hash: u64
+    /// Whether barrel Creative mining and DynamicToolItem enchant filters/defaults were pushed.
+    pub policies_synced: bool
+    /// Negative cache of non-fuel item hashes from `WorldRead.item_fuel_info`.
+    pub fuel_miss: Set<u64>
+    /// Negative cache of `(rec_type, item_hash)` misses for live recipe conversions.
+    pub dyn_miss: Set<u64>
+    /// Pending wax-use checks to award `minecraft:husbandry/wax_on` after `BLOCK_TRANSFORMER`.
+    pub pending_wax: Vec<PendingWax>
 }
 
 /// 8-byte anchor placed inside `marrow.StateLease`.
@@ -128,6 +160,13 @@ priv fn new_anchor() -> MiAnchor {
         pipe_sid: 0u32,
         pipe_wl_sid: 0u32,
         last_pipe_tick: 0u64,
+        last_shape_rev: std.u64.MAX,
+        last_pick_pos: BlockCoord.new(0i32, 0i32, 0i32, 0i32),
+        last_pick_hash: 0u64,
+        policies_synced: false,
+        fuel_miss: Set.new<u64>(),
+        dyn_miss: Set.new<u64>(),
+        pending_wax: Vec.new<PendingWax>(),
     }
     MiAnchor { inner: std.Box.new<MiLiveState>(move st) }
 }
@@ -194,6 +233,7 @@ priv fn hk_read_slot(st: MiLiveState, pid: u32, slot: u8) -> MiStack needs { mar
 }
 
 priv fn hk_write_slot(mut st: MiLiveState, pid: u32, slot: u8, s: MiStack) -> bool needs { marrow.WorldWrite } {
+    if !s.is_empty() && s.meta_id == META_ID_INVALID { return false }
     let ok: bool = marrow.WorldWrite.set_player_slot(pid, slot.to_u16(), stack_to_handle(s))
     if ok {
         let i: u64 = 0u64
@@ -212,11 +252,476 @@ priv fn hk_write_slot(mut st: MiLiveState, pid: u32, slot: u8, s: MiStack) -> bo
     ok
 }
 
-priv fn hk_drop_at(pos: BlockCoord, s: MiStack) needs { marrow.WorldWrite } {
-    if s.is_empty() { return }
+/// Pending wax-use check to award `minecraft:husbandry/wax_on` after vanilla `BLOCK_TRANSFORMER` runs.
+@derive(Copy, Eq)
+pub struct PendingWax {
+    /// Player ID who used `modern_industrialization:wax`.
+    pub pid: u32
+    /// Target block coordinate.
+    pub pos: BlockCoord
+    /// BlockState ID immediately before `super.useOn`.
+    pub old_sid: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mi_floor_i32(x: f64) -> i32 {
+    let i: i32 = x.to_i32()
+    if i.to_f64() > x { i - 1i32 } else { i }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mi_sqrt(x: f64) -> f64 {
+    if x <= 0.0f64 { return 0.0f64 }
+    let g: f64 = if x >= 1.0f64 { x * 0.5f64 } else { 1.0f64 }
+    let k: u32 = 0u32
+    while k < 12u32 {
+        g = 0.5f64 * (g + x / g)
+        k += 1u32
+    }
+    g
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mi_sin_rad(rad: f64) -> f64 {
+    let pi: f64 = 3.141592653589793f64
+    let tau: f64 = 6.283185307179586f64
+    let x: f64 = rad - mi_floor_i32((rad + pi) / tau).to_f64() * tau
+    let x2: f64 = x * x
+    let x3: f64 = x * x2
+    let x5: f64 = x3 * x2
+    let x7: f64 = x5 * x2
+    let x9: f64 = x7 * x2
+    x - x3 / 6.0f64 + x5 / 120.0f64 - x7 / 5040.0f64 + x9 / 362880.0f64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mi_cos_rad(rad: f64) -> f64 {
+    mi_sin_rad(rad + 1.5707963267948966f64)
+}
+
+/// Converts Minecraft `(yaw_deg, pitch_deg)` into a unit forward look vector `(dx, dy, dz)`.
+@budget(max_heap_allocs: 0)
+pub fn mi_look_vec(yaw_deg: f32, pitch_deg: f32) -> (f64, f64, f64) {
+    let d2r: f64 = 0.017453292519943295f64
+    let y: f64 = yaw_deg.to_f64() * d2r
+    let p: f64 = pitch_deg.to_f64() * d2r
+    let cp: f64 = mi_cos_rad(p)
+    (-mi_sin_rad(y) * cp, -mi_sin_rad(p), mi_cos_rad(y) * cp)
+}
+
+/// Computes upstream `JetpackItem.tickArmor` boosted velocity `(vx, vy, vz, changed)`.
+@budget(max_heap_allocs: 0)
+pub fn jetpack_step_vel(eu_per_mb: i64, vx: f64, vy: f64, vz: f64, yaw_deg: f32, pitch_deg: f32, fall_flying: bool) -> (f32, f32, f32, bool) {
+    if eu_per_mb <= 0i64 { return (vx.to_f32(), vy.to_f32(), vz.to_f32(), false) }
+    let max_spd: f64 = std.num.min(mi_sqrt(eu_per_mb.to_f64() / 200.0f64), 4.0f64)
+    if fall_flying {
+        let (lx, ly, lz) = mi_look_vec(yaw_deg, pitch_deg)
+        let nvx: f64 = vx * 0.5f64 + lx * max_spd
+        let nvy: f64 = vy * 0.5f64 + ly * max_spd
+        let nvz: f64 = vz * 0.5f64 + lz * max_spd
+        return (nvx.to_f32(), nvy.to_f32(), nvz.to_f32(), true)
+    }
+    if vy < max_spd {
+        let nvy: f64 = std.num.min(max_spd, vy + 0.25f64)
+        return (vx.to_f32(), nvy.to_f32(), vz.to_f32(), true)
+    }
+    (vx.to_f32(), vy.to_f32(), vz.to_f32(), false)
+}
+
+/// Computes the exact `TRAIT_STAT_BREAK_SPEED_MULT` scalar for `steam_mining_drill`, `diesel_mining_drill`, and `diesel_chainsaw`.
+@budget(max_heap_allocs: 0)
+pub fn mi_tool_break_mult(is_steam: bool, powered: bool, is_3x3: bool, eu_per_mb: i64) -> f32 {
+    if is_steam {
+        if !powered { 0.0f32 } else if is_3x3 { 1.0f32 } else { 4.0f32 }
+    } else {
+        // Registered base mining_speed is 20.0; upstream is 1.0 when empty, 1.0 + eu_per_mb / 8.0 when fueled.
+        if !powered || eu_per_mb <= 0i64 {
+            0.05f32
+        } else {
+            let spd: f32 = 1.0f32 + (eu_per_mb.to_f32() / 8.0f32)
+            std.num.clamp(spd / 20.0f32, 0.05f32, 100.0f32)
+        }
+    }
+}
+
+priv fn hk_sync_pipe_shape(cat: MiCatalog, p: PipeBlockNode) needs { marrow.WorldWrite } {
+    let pos: BlockCoord = p.pos
+    if p.camo_state != 0u32 {
+        let empty: [content.QuarterBox; 0] = []
+        let _ = marrow.WorldWrite.set_block_shape(pos.dim, pos.x, pos.y, pos.z, marrow.BLOCK_SHAPE_CH_ALL, empty, 0u64)
+        let _ = marrow.WorldWrite.set_block_imitate(
+            pos.dim, pos.x, pos.y, pos.z, p.camo_state, 0.0f32,
+            marrow.IMITATE_SHAPE | marrow.IMITATE_COLLISION_SHAPE | marrow.IMITATE_CLONE_ITEM,
+        )
+        return
+    }
+    let _ = marrow.WorldWrite.set_block_imitate(pos.dim, pos.x, pos.y, pos.z, 0u32, 0.0f32, 0u32)
+    let z: content.QuarterBox = content.QuarterBox { min_x: 0i16, min_y: 0i16, min_z: 0i16, max_x: 1i16, max_y: 1i16, max_z: 1i16 }
+    let boxes: [content.QuarterBox; 32] = [z; 32]
+    let n: u64 = pipe_build_shape(p, mut boxes)
+    let pick: u64 = pipe_default_pick_hash(cat, p)
+    let _ = marrow.WorldWrite.set_block_shape(pos.dim, pos.x, pos.y, pos.z, marrow.BLOCK_SHAPE_CH_ALL, boxes[0u64..n], pick)
+}
+
+priv fn hk_sync_all_pipe_shapes(mut st: MiLiveState) needs { marrow.WorldWrite } {
+    let i: u64 = 0u64
+    while i < st.world.pipes.len() {
+        hk_sync_pipe_shape(st.cat, st.world.pipes[i])
+        i += 1u64
+    }
+    st.last_shape_rev = st.world.pipe_rev
+    st.last_pick_hash = 0u64
+}
+
+priv fn hk_sync_runtime_policies(mut st: MiLiveState) needs { marrow.WorldWrite } {
+    if st.policies_synced { return }
+    st.policies_synced = true
+    // 1. Creative-mode survival-speed mining on all 8 barrels (all 4 horizontal faces support LMB extract).
+    let si: u64 = 8u64
+    while si < 16u64 && si < st.cat.storages.len() {
+        let _ = marrow.WorldWrite.set_block_mining(marrow.BlockMiningOverride {
+            kind: marrow.MINING_KIND_BLOCK,
+            flags: marrow.MINING_FLAG_CREATIVE_MINE_FRONT | marrow.MINING_FLAG_CREATIVE_MINE_SIDE | marrow.MINING_FLAG_KEEP_HARDNESS,
+            min_tool_tier: 0u8,
+            min_perm_level: 0u8,
+            value: 0.0f32,
+            block_hash: st.cat.storages[si].hash,
+            dim: 0i32, x: 0i32, y: 0i32, z: 0i32,
+        })
+        si += 1u64
+    }
+    // 2. Deny enchanting/combining on DynamicToolItems (while leaving anvil renaming enabled).
+    let denied: [u64; 43] = [
+        mc_hash("aqua_affinity"), mc_hash("bane_of_arthropods"), mc_hash("binding_curse"), mc_hash("blast_protection"),
+        mc_hash("breach"), mc_hash("channeling"), mc_hash("density"), mc_hash("depth_strider"),
+        mc_hash("efficiency"), mc_hash("feather_falling"), mc_hash("fire_aspect"), mc_hash("fire_protection"),
+        mc_hash("flame"), mc_hash("fortune"), mc_hash("frost_walker"), mc_hash("impaling"),
+        mc_hash("infinity"), mc_hash("knockback"), mc_hash("looting"), mc_hash("loyalty"),
+        mc_hash("luck_of_the_sea"), mc_hash("lunge"), mc_hash("lure"), mc_hash("mending"),
+        mc_hash("multishot"), mc_hash("piercing"), mc_hash("power"), mc_hash("projectile_protection"),
+        mc_hash("protection"), mc_hash("punch"), mc_hash("quick_charge"), mc_hash("respiration"),
+        mc_hash("riptide"), mc_hash("sharpness"), mc_hash("silk_touch"), mc_hash("smite"),
+        mc_hash("soul_speed"), mc_hash("sweeping_edge"), mc_hash("swift_sneak"), mc_hash("thorns"),
+        mc_hash("unbreaking"), mc_hash("vanishing_curse"), mc_hash("wind_burst"),
+    ]
+    let efl: u32 = marrow.ENCH_DENY_PRIMARY | marrow.ENCH_DENY_SUPPORTED
+    let _ = marrow.WorldWrite.item_set_enchant_filter(st.cat.h_steam_drill, denied, efl)
+    let _ = marrow.WorldWrite.item_set_enchant_filter(st.cat.h_diesel_drill, denied, efl)
+    let _ = marrow.WorldWrite.item_set_enchant_filter(st.cat.h_diesel_chainsaw, denied, efl)
+    // 3. Default Silk Touch I (no glint) on newly created/loaded DynamicToolItem stacks, matching upstream SILK_TOUCH=true.
+    let def_silk: str = "{\"minecraft:enchantments\":{\"minecraft:silk_touch\":1},\"minecraft:enchantment_glint_override\":false}"
+    let _ = marrow.WorldWrite.item_set_default_components_snbt(st.cat.h_steam_drill, def_silk)
+    let _ = marrow.WorldWrite.item_set_default_components_snbt(st.cat.h_diesel_drill, def_silk)
+    let _ = marrow.WorldWrite.item_set_default_components_snbt(st.cat.h_diesel_chainsaw, def_silk)
+}
+
+priv fn hk_prime_fuel(mut st: MiLiveState, dim: i32, ih: u64, meta: u32) -> (u32, u64) needs { marrow.WorldRead } {
+    if ih == 0u64 || meta == META_ID_INVALID { return (0u32, 0u64) }
+    if ih == st.cat.h_lava_bucket { return (20000u32, st.cat.h_bucket) }
+    let known: u32 = cat_fuel_ticks(st.cat, ih)
+    if known > 0u32 { return (known, cat_fuel_remainder(st.cat, ih)) }
+    if meta == 0u32 && st.fuel_miss.contains(ih) { return (0u32, 0u64) }
+    if marrow.WorldRead.item_fuel_info(dim, ih, meta) is .Some(fi) {
+        if fi.burn_ticks > 0i32 {
+            let bt: u32 = fi.burn_ticks.to_u32()
+            if meta == 0u32 && st.cat.fuels.len() < 4096u64 {
+                let _ = st.cat.fuels.insert(ih, bt)
+                if fi.remainder_hash != 0u64 { let _ = st.cat.fuel_remainders.insert(ih, fi.remainder_hash) }
+            }
+            return (bt, fi.remainder_hash)
+        }
+    }
+    if meta == 0u32 && st.fuel_miss.len() < 4096u64 { let _ = st.fuel_miss.insert(ih) }
+    (0u32, 0u64)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn dyn_miss_key(rt: u8, ih: u64) -> u64 {
+    let tag: u64 = (rt.to_u64() + 1u64) & 0xFFu64
+    ih ^ (tag << 56u64) ^ tag
+}
+
+priv fn hk_try_dyn_recipe(mut st: MiLiveState, mi: u64) -> bool needs { marrow.WorldRead } {
+    let di: u64 = st.world.machines[mi].def_idx.to_u64()
+    let kind: u8 = st.cat.machines[di].kind
+    if kind != MK_STEAM_CRAFTER && kind != MK_ELEC_CRAFTER { return false }
+    if st.world.machines[mi].active_recipe != -1i32 || st.world.machines[mi].used_eu != 0i64 { return false }
+    let rt: u8 = st.cat.machines[di].rec_type
+    if rt != RT_FURNACE && rt != RT_CUTTING_MACHINE && rt != RT_CENTRIFUGE { return false }
+    let dim: i32 = st.world.machines[mi].pos.dim
+    if rt == RT_FURNACE {
+        if st.world.machines[mi].items.is_empty() { return false }
+        let inp: MiStack = st.world.machines[mi].items[0u64].stack
+        if inp.is_empty() || inp.meta_id == META_ID_INVALID { return false }
+        let mk: u64 = dyn_miss_key(rt, inp.item_hash)
+        if inp.meta_id == 0u32 && st.dyn_miss.contains(mk) { return false }
+        if marrow.WorldRead.match_cooking(dim, marrow.COOKING_SMELTING, inp.item_hash, inp.meta_id) is .Some(cm) {
+            let out: MiStack = stack_from_handle(cm.result)
+            if !out.is_empty() {
+                let dur: i64 = if cm.cooking_time == 0u32 { 200i64 } else { cm.cooking_time.to_i64() }
+                let dr: DynRecipe = DynRecipe {
+                    eu: 2i64, duration: dur, in_item: inp.item_hash,
+                    in_fluid: 0u64, in_fluid_amt: 0i64,
+                    out_item: out, out_fluid: 0u64, out_fluid_amt: 0i64,
+                }
+                return sb_try_start_dyn(st.cat, mut st.world.machines[mi], dr)
+            }
+        }
+        if inp.meta_id == 0u32 && st.dyn_miss.len() < 4096u64 { let _ = st.dyn_miss.insert(mk) }
+        return false
+    }
+    if rt == RT_CUTTING_MACHINE {
+        if !st.cfg.stonecutter_to_cutting || st.world.machines[mi].items.is_empty() { return false }
+        let inp: MiStack = st.world.machines[mi].items[0u64].stack
+        if inp.is_empty() || inp.meta_id == META_ID_INVALID { return false }
+        // Require at least 1 mB lubricant before querying.
+        let has_lube: bool = false
+        let fi: u64 = 0u64
+        while fi < st.world.machines[mi].fluids.len() {
+            let fl: CfgFluidSlot = st.world.machines[mi].fluids[fi]
+            if fl.can_insert && fl.fluid_hash == st.cat.h_lubricant && fl.amount >= 1i64 { has_lube = true; break }
+            fi += 1u64
+        }
+        if !has_lube { return false }
+        let mk: u64 = dyn_miss_key(rt, inp.item_hash)
+        if inp.meta_id == 0u32 && st.dyn_miss.contains(mk) { return false }
+        let buf: [marrow.StackHandle; 64] = [marrow.stack_handle_empty(); 64]
+        let start: u32 = 0u32
+        let chosen: MiStack = MiStack.empty()
+        let multi: bool = false
+        let total: u32 = 0u32
+        while start < 256u32 {
+            total = marrow.WorldRead.match_stonecutting(dim, inp.item_hash, inp.meta_id, start, mut buf)
+            if total == 0u32 || start >= total { break }
+            let got: u64 = std.num.min((total - start).to_u64(), 64u64)
+            let k: u64 = 0u64
+            while k < got {
+                let cand: MiStack = stack_from_handle(buf[k])
+                if !cand.is_empty() {
+                    let ms: u32 = cat_max_stack(st.cat, cand.item_hash)
+                    if mach_insert_output_item(mut st.world.machines[mi], cand.item_hash, cand.meta_id, cand.count, ms, true) >= cand.count {
+                        if chosen.is_empty() { chosen = cand } else { multi = true; break }
+                    }
+                }
+                k += 1u64
+            }
+            if multi || got < 64u64 { break }
+            start += 64u32
+        }
+        if total == 0u32 {
+            if inp.meta_id == 0u32 && st.dyn_miss.len() < 4096u64 { let _ = st.dyn_miss.insert(mk) }
+            return false
+        }
+        if multi && !st.world.machines[mi].matches_multiple { st.world.machines[mi].pending_overlap_adv = true }
+        st.world.machines[mi].matches_multiple = multi
+        if !chosen.is_empty() {
+            let dr: DynRecipe = DynRecipe {
+                eu: 2i64, duration: 200i64, in_item: inp.item_hash,
+                in_fluid: st.cat.h_lubricant, in_fluid_amt: 1i64,
+                out_item: chosen, out_fluid: 0u64, out_fluid_amt: 0i64,
+            }
+            return sb_try_start_dyn(st.cat, mut st.world.machines[mi], dr)
+        }
+        return false
+    }
+    // RT_CENTRIFUGE: compostable -> plant_oil (8 EU/t, 200t, floor(prob * 1000) mB).
+    if !st.cfg.compostable_to_plant_oil { return false }
+    let s: u64 = 0u64
+    while s < st.world.machines[mi].items.len() {
+        if st.world.machines[mi].items[s].can_insert {
+            let inp: MiStack = st.world.machines[mi].items[s].stack
+            if !inp.is_empty() && inp.meta_id != META_ID_INVALID {
+                let mk: u64 = dyn_miss_key(rt, inp.item_hash)
+                if !(inp.meta_id == 0u32 && st.dyn_miss.contains(mk)) {
+                    let bps: u16 = marrow.item_compost_chance_bps(inp.item_hash, inp.meta_id)
+                    let oil_mb: i64 = (bps.to_i64() * 1000i64) / 10000i64
+                    if oil_mb > 0i64 {
+                        let dr: DynRecipe = DynRecipe {
+                            eu: 8i64, duration: 200i64, in_item: inp.item_hash,
+                            in_fluid: 0u64, in_fluid_amt: 0i64,
+                            out_item: MiStack.empty(), out_fluid: st.cat.h_plant_oil, out_fluid_amt: oil_mb,
+                        }
+                        if sb_try_start_dyn(st.cat, mut st.world.machines[mi], dr) { return true }
+                    } else if inp.meta_id == 0u32 && st.dyn_miss.len() < 4096u64 {
+                        let _ = st.dyn_miss.insert(mk)
+                    }
+                }
+            }
+        }
+        s += 1u64
+    }
+    false
+}
+
+priv fn hk_raycast_solid(dim: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64, max_d: f64) -> Option<(BlockCoord, u8, u32)> needs { marrow.WorldRead } {
+    let bx: i32 = mi_floor_i32(ox); let by: i32 = mi_floor_i32(oy); let bz: i32 = mi_floor_i32(oz)
+    let sx: i32 = if dx > 0.0f64 { 1i32 } else if dx < 0.0f64 { -1i32 } else { 0i32 }
+    let sy: i32 = if dy > 0.0f64 { 1i32 } else if dy < 0.0f64 { -1i32 } else { 0i32 }
+    let sz: i32 = if dz > 0.0f64 { 1i32 } else if dz < 0.0f64 { -1i32 } else { 0i32 }
+    let inf: f64 = 1e9f64
+    let tdx: f64 = if sx != 0i32 { (if dx < 0.0f64 { -1.0f64 / dx } else { 1.0f64 / dx }) } else { inf }
+    let tdy: f64 = if sy != 0i32 { (if dy < 0.0f64 { -1.0f64 / dy } else { 1.0f64 / dy }) } else { inf }
+    let tdz: f64 = if sz != 0i32 { (if dz < 0.0f64 { -1.0f64 / dz } else { 1.0f64 / dz }) } else { inf }
+    let tmx: f64 = if sx > 0i32 { ((bx + 1i32).to_f64() - ox) * tdx } else if sx < 0i32 { (ox - bx.to_f64()) * tdx } else { inf }
+    let tmy: f64 = if sy > 0i32 { ((by + 1i32).to_f64() - oy) * tdy } else if sy < 0i32 { (oy - by.to_f64()) * tdy } else { inf }
+    let tmz: f64 = if sz > 0i32 { ((bz + 1i32).to_f64() - oz) * tdz } else if sz < 0i32 { (oz - bz.to_f64()) * tdz } else { inf }
+    let face: u8 = DIR_NORTH
+    let t: f64 = 0.0f64
+    let steps: u32 = 0u32
+    while steps < 24u32 && t <= max_d {
+        let sid: u32 = marrow.WorldRead.get_block(dim, bx, by, bz)
+        if sid != 0u32 {
+            let (is_aw, _w) = hk_is_air_or_water(sid)
+            if !is_aw {
+                let nm: str = hk_state_name(sid)
+                if !nm.starts_with("minecraft:lava") {
+                    return .Some((BlockCoord.new(dim, bx, by, bz), face, sid))
+                }
+            }
+        }
+        if tmx < tmy && tmx < tmz {
+            bx += sx; t = tmx; tmx += tdx
+            face = if sx > 0i32 { DIR_WEST } else { DIR_EAST }
+        } else if tmy < tmz {
+            by += sy; t = tmy; tmy += tdy
+            face = if sy > 0i32 { DIR_DOWN } else { DIR_UP }
+        } else {
+            bz += sz; t = tmz; tmz += tdz
+            face = if sz > 0i32 { DIR_NORTH } else { DIR_SOUTH }
+        }
+        steps += 1u32
+    }
+    .None
+}
+
+priv fn hk_aoe_cell(pos: BlockCoord, face: u8, a: i32, b: i32) -> BlockCoord {
+    if face == DIR_UP || face == DIR_DOWN {
+        BlockCoord.new(pos.dim, pos.x + a, pos.y, pos.z + b)
+    } else if face == DIR_EAST || face == DIR_WEST {
+        BlockCoord.new(pos.dim, pos.x, pos.y + a, pos.z + b)
+    } else {
+        BlockCoord.new(pos.dim, pos.x + a, pos.y + b, pos.z)
+    }
+}
+
+priv fn hk_is_mi_tile(w: MiWorld, pos: BlockCoord) -> bool {
+    world_find_machine(w, pos).is_some() || world_find_storage(w, pos).is_some()
+        || world_find_pipe(w, pos).is_some() || world_find_special(w, pos).is_some()
+}
+
+priv fn hk_update_pipe_pick(mut st: MiLiveState, dim: i32, ox: f64, oy: f64, oz: f64, dx: f64, dy: f64, dz: f64) needs { marrow.WorldWrite } {
+    if st.world.pipes.is_empty() { return }
+    let best_t: f64 = 6.0f64
+    let best_pos: BlockCoord = BlockCoord.new(0i32, 0i32, 0i32, 0i32)
+    let best_h: u64 = 0u64
+    let i: u64 = 0u64
+    while i < st.world.pipes.len() {
+        let p: view PipeBlockNode = st.world.pipes[i]
+        if p.pos.dim == dim && p.camo_state == 0u32 && pipe_count(p) >= 2u32 {
+            let rx: f64 = p.pos.x.to_f64() + 0.5f64 - ox
+            let ry: f64 = p.pos.y.to_f64() + 0.5f64 - oy
+            let rz: f64 = p.pos.z.to_f64() + 0.5f64 - oz
+            if rx * rx + ry * ry + rz * rz <= 42.0f64 {
+                if pipe_raycast_slot(p, ox - p.pos.x.to_f64(), oy - p.pos.y.to_f64(), oz - p.pos.z.to_f64(), dx, dy, dz) is .Some((sl, t)) {
+                    if t < best_t {
+                        let pt: u8 = p.slots[sl].pipe_type
+                        if pt != PIPE_NONE && pt.to_u64() < st.cat.pipes.len() {
+                            best_t = t; best_pos = p.pos; best_h = st.cat.pipes[pt.to_u64()].hash
+                        }
+                    }
+                }
+            }
+        }
+        i += 1u64
+    }
+    if best_h != 0u64 && (best_pos != st.last_pick_pos || best_h != st.last_pick_hash) {
+        let empty: [content.QuarterBox; 0] = []
+        if marrow.WorldWrite.set_block_shape(best_pos.dim, best_pos.x, best_pos.y, best_pos.z, 0u8, empty, best_h) {
+            st.last_pick_pos = best_pos
+            st.last_pick_hash = best_h
+        }
+    }
+}
+
+priv fn hk_queue_pending_drop(mut st: MiLiveState, pos: BlockCoord, s: MiStack) {
+    if s.is_empty() || s.meta_id == META_ID_INVALID { return }
+    let rem: u32 = s.count
+    let i: u64 = 0u64
+    while i < st.world.pending_drops.len() && rem > 0u32 {
+        let cur: PendingDrop = st.world.pending_drops[i]
+        if cur.pos == pos && stack_same(cur.stack, s) && cur.stack.count < 65536u32 {
+            let add: u32 = std.num.min(rem, 65536u32 - cur.stack.count)
+            st.world.pending_drops[i].stack.count += add
+            rem -= add
+        }
+        i += 1u64
+    }
+    while rem > 0u32 && st.world.pending_drops.len() < 65_536u64 {
+        let take: u32 = std.num.min(rem, 65536u32)
+        st.world.pending_drops.push(PendingDrop { pos, stack: MiStack.new(s.item_hash, s.meta_id, take) })
+        rem -= take
+    }
+    st.dirty = true
+}
+
+priv fn hk_try_drop_raw(pos: BlockCoord, s: MiStack) -> bool needs { marrow.WorldWrite } {
+    if s.is_empty() || s.meta_id == META_ID_INVALID { return true }
     let p: marrow.Vec3d = marrow.Vec3d { x: pos.x.to_f64() + 0.5f64, y: pos.y.to_f64() + 0.5f64, z: pos.z.to_f64() + 0.5f64 }
     let v: marrow.Vec3d = marrow.Vec3d { x: 0.0f64, y: 0.1f64, z: 0.0f64 }
-    let _ = marrow.WorldWrite.drop_item_ex(pos.dim, p, v, stack_to_handle(s), 10i32)
+    marrow.WorldWrite.drop_item_ex(pos.dim, p, v, stack_to_handle(s), 10i32)
+}
+
+priv fn hk_flush_pending_drops(mut st: MiLiveState) needs { marrow.WorldWrite, marrow.Save } {
+    if st.world.pending_drops.is_empty() { return }
+    let i: u64 = 0u64
+    let moved: bool = false
+    let budget: u32 = 64u32
+    while i < st.world.pending_drops.len() && budget > 0u32 {
+        let pd: PendingDrop = st.world.pending_drops[i]
+        let ms: u32 = cat_max_stack(st.cat, pd.stack.item_hash)
+        let take: u32 = std.num.min(pd.stack.count, if ms == 0u32 { 64u32 } else { ms })
+        if hk_try_drop_raw(pd.pos, MiStack.new(pd.stack.item_hash, pd.stack.meta_id, take)) {
+            moved = true
+            budget -= 1u32
+            if take >= pd.stack.count {
+                let last: u64 = st.world.pending_drops.len() - 1u64
+                if i != last { st.world.pending_drops[i] = st.world.pending_drops[last] }
+                let _ = try { st.world.pending_drops.pop()? } catch { NotFound { .. } => pd }
+            } else {
+                st.world.pending_drops[i].stack.count -= take
+            }
+        } else {
+            i += 1u64
+            budget -= 1u32
+        }
+    }
+    if moved { hk_mark_dirty(mut st) }
+}
+
+priv fn hk_drop_at(mut st: MiLiveState, pos: BlockCoord, s: MiStack) needs { marrow.WorldWrite } {
+    if s.is_empty() || s.meta_id == META_ID_INVALID { return }
+    let ms: u32 = cat_max_stack(st.cat, s.item_hash)
+    let chunk: u32 = if ms == 0u32 { 64u32 } else { ms }
+    let rem: u32 = s.count
+    while rem > 0u32 {
+        let take: u32 = std.num.min(rem, chunk)
+        let part: MiStack = MiStack.new(s.item_hash, s.meta_id, take)
+        if !hk_try_drop_raw(pos, part) {
+            hk_queue_pending_drop(mut st, pos, MiStack.new(s.item_hash, s.meta_id, rem))
+            return
+        }
+        rem -= take
+    }
+}
+
+priv fn hk_drop_many_i64(mut st: MiLiveState, pos: BlockCoord, ih: u64, meta: u32, amt: i64) needs { marrow.WorldWrite } {
+    if ih == 0u64 || meta == META_ID_INVALID || amt <= 0i64 { return }
+    let rem: i64 = amt
+    while rem > 0i64 {
+        let take: u32 = if rem > 65536i64 { 65536u32 } else { rem.to_u32() }
+        hk_drop_at(mut st, pos, MiStack.new(ih, meta, take))
+        rem -= take.to_i64()
+    }
 }
 
 priv fn hk_give_or_drop(mut st: MiLiveState, pid: u32, drop_pos: BlockCoord, s: MiStack) needs { marrow.WorldRead, marrow.WorldWrite } {
@@ -243,7 +748,7 @@ priv fn hk_give_or_drop(mut st: MiLiveState, pid: u32, drop_pos: BlockCoord, s: 
     }
     while rem > 0u32 {
         let take: u32 = std.num.min(rem, ms)
-        hk_drop_at(drop_pos, MiStack.new(s.item_hash, s.meta_id, take))
+        hk_drop_at(mut st, drop_pos, MiStack.new(s.item_hash, s.meta_id, take))
         rem -= take
     }
 }
@@ -532,7 +1037,7 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                 if st.gear[gi].pid == pid { st.gear[gi].jp_mask = mask & 7u8; return }
                 gi += 1u64
             }
-            if st.gear.len() < 256u64 { st.gear.push(PlayerGearState { pid, flight: false, glide: false, jp_mask: mask & 7u8 }) }
+            if st.gear.len() < 256u64 { let gs: PlayerGearState = PlayerGearState.new(pid); gs.jp_mask = mask & 7u8; st.gear.push(gs) }
             return
         }
         .SaveConfig { fe_per_eu, steam_per_water, base_pipe, flags } => {
@@ -571,38 +1076,43 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                     let ms: u32 = hk_max_stack(st.cat, cur.item_hash, cur.meta_id)
                     if st.screen.kind == .Machine {
                         if world_find_machine(st.world, pos) is .Some(mi) {
-                            let mv: u32 = mach_insert_item(mut st.world.machines[mi], cur.item_hash, cur.meta_id, cur.count, ms, false)
-                            if mv > 0u32 {
-                                let _ = hk_write_slot(mut st, pid, slot, MiStack.new(cur.item_hash, cur.meta_id, cur.count - mv))
+                            let mv: u32 = mach_insert_item(mut st.world.machines[mi], cur.item_hash, cur.meta_id, cur.count, ms, true)
+                            if mv > 0u32 && hk_write_slot(mut st, pid, slot, MiStack.new(cur.item_hash, cur.meta_id, cur.count - mv)) {
+                                let got: u32 = mach_insert_item(mut st.world.machines[mi], cur.item_hash, cur.meta_id, mv, ms, false)
+                                if got < mv { hk_drop_at(mut st, pos, MiStack.new(cur.item_hash, cur.meta_id, mv - got)) }
                                 hk_mark_dirty(mut st)
                             }
                         }
                     } else if st.screen.kind == .ForgeHammer {
                         if cat_is_hammer(st.cat, cur.item_hash) && st.screen.fh_hammer.is_empty() {
-                            st.screen.fh_hammer = cur
-                            let _ = hk_write_slot(mut st, pid, slot, MiStack.empty())
+                            if hk_write_slot(mut st, pid, slot, MiStack.empty()) { st.screen.fh_hammer = cur }
                         } else if st.screen.fh_input.is_empty() {
-                            st.screen.fh_input = cur
-                            let _ = hk_write_slot(mut st, pid, slot, MiStack.empty())
+                            if hk_write_slot(mut st, pid, slot, MiStack.empty()) { st.screen.fh_input = cur }
                         } else if stack_same(st.screen.fh_input, cur) && st.screen.fh_input.count < ms {
                             let take: u32 = std.num.min(cur.count, ms - st.screen.fh_input.count)
-                            st.screen.fh_input.count += take
-                            let _ = hk_write_slot(mut st, pid, slot, MiStack.new(cur.item_hash, cur.meta_id, cur.count - take))
+                            if hk_write_slot(mut st, pid, slot, MiStack.new(cur.item_hash, cur.meta_id, cur.count - take)) {
+                                st.screen.fh_input.count += take
+                            }
                         }
                     }
                     return
                 }
                 if kind == CK_HOTBAR && arg <= 8u8 && arg != slot {
                     let hb: MiStack = hk_read_slot(st, pid, arg)
-                    let _ = hk_write_slot(mut st, pid, slot, hb)
-                    let _ = hk_write_slot(mut st, pid, arg, cur)
+                    if hk_write_slot(mut st, pid, slot, hb) {
+                        if !hk_write_slot(mut st, pid, arg, cur) {
+                            if !hk_write_slot(mut st, pid, slot, cur) {
+                                hk_drop_at(mut st, pos, cur)
+                            }
+                        }
+                    }
                     return
                 }
                 let sms: u32 = hk_max_stack(st.cat, cur.item_hash, cur.meta_id)
                 let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, true, 64u32, sms, cms)
                 if hk_write_slot(mut st, pid, slot, cur) {
                     st.screen.carried = carried
-                    hk_drop_at(pos, drop)
+                    hk_drop_at(mut st, pos, drop)
                 }
             } else if area == SR_MACHINE && st.screen.kind == .Machine {
                 let .Some(mi) = world_find_machine(st.world, pos) else { return }
@@ -621,7 +1131,7 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                 let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, allow, sl.cap, sms, cms)
                 st.world.machines[mi].items[slot.to_u64()].stack = cur
                 st.screen.carried = carried
-                hk_drop_at(pos, drop)
+                hk_drop_at(mut st, pos, drop)
                 hk_mark_dirty(mut st)
             } else if area == SR_PANEL && st.screen.kind == .Machine {
                 let .Some(mi) = world_find_machine(st.world, pos) else { return }
@@ -645,7 +1155,7 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                     let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, allow, 64u32, sms, cms)
                     st.world.machines[mi].upgrade = cur
                     st.screen.carried = carried
-                    hk_drop_at(pos, drop)
+                    hk_drop_at(mut st, pos, drop)
                     hk_mark_dirty(mut st)
                 } else if slot == 2u8 && (fl & MF_HULL_SWAP) != 0u32 {
                     let cur_t: u8 = st.world.machines[mi].hull_tier
@@ -679,12 +1189,12 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                     let cur: MiStack = st.screen.fh_input
                     let sms: u32 = hk_max_stack(st.cat, cur.item_hash, cur.meta_id)
                     let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, true, 64u32, sms, cms)
-                    st.screen.fh_input = cur; st.screen.carried = carried; hk_drop_at(pos, drop)
+                    st.screen.fh_input = cur; st.screen.carried = carried; hk_drop_at(mut st, pos, drop)
                 } else if slot == 1u8 {
                     let allow: bool = carried.is_empty() || cat_is_hammer(st.cat, carried.item_hash)
                     let cur: MiStack = st.screen.fh_hammer
                     let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, allow, 1u32, 1u32, 1u32)
-                    st.screen.fh_hammer = cur; st.screen.carried = carried; hk_drop_at(pos, drop)
+                    st.screen.fh_hammer = cur; st.screen.carried = carried; hk_drop_at(mut st, pos, drop)
                 }
             } else if area == SR_PIPE_UPG && st.screen.kind == .Pipe {
                 let .Some(pi) = world_find_pipe(st.world, pos) else { return }
@@ -692,7 +1202,7 @@ priv fn hk_handle_c2s(mut st: MiLiveState, sender: u32, pkt: MiC2s) needs { marr
                 let cur: MiStack = st.world.pipes[pi].slots[st.screen.pipe_slot.to_u64()].conns[st.screen.pipe_face.to_u64()].upgrade
                 let drop: MiStack = apply_basic_slot_click(mut cur, mut carried, kind, arg, allow, 64u32, 64u32, cms)
                 st.world.pipes[pi].slots[st.screen.pipe_slot.to_u64()].conns[st.screen.pipe_face.to_u64()].upgrade = cur
-                st.screen.carried = carried; hk_drop_at(pos, drop); hk_mark_dirty(mut st)
+                st.screen.carried = carried; hk_drop_at(mut st, pos, drop); hk_mark_dirty(mut st)
             }
         }
         .FluidClick { session, slot, right } => {
@@ -871,6 +1381,7 @@ priv fn hk_try_place_pipe(mut st: MiLiveState, target: BlockCoord, pt: u8) -> bo
     if world_find_pipe(st.world, target) is .Some(pi) {
         if pipe_add_type(mut st.world.pipes[pi], pt).is_some() {
             pipe_refresh_connections(st.cat, mut st.world, pi)
+            hk_sync_all_pipe_shapes(mut st)
             return true
         }
         return false
@@ -886,12 +1397,14 @@ priv fn hk_try_place_pipe(mut st: MiLiveState, target: BlockCoord, pt: u8) -> bo
     let idx: u64 = st.world.pipes.len()
     st.world.pipes.push(move pn)
     pipe_refresh_connections(st.cat, mut st.world, idx)
+    hk_sync_all_pipe_shapes(mut st)
     true
 }
 
 priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, marrow.WorldWrite, marrow.Core } {
     let .Some(sc) = marrow.WorldWrite.item_stack_click_context() else { return }
     if sc.action != marrow.CLICK_ACTION_SECONDARY || sc.self_count != 1u32 { return }
+    if sc.self_meta_id == META_ID_INVALID || sc.other_meta_id == META_ID_INVALID { return }
     let sh: u64 = sc.self_item_hash
     let oh: u64 = sc.other_item_hash
 
@@ -906,7 +1419,8 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
                 if (d.item_hash == 0u64 || (d.item_hash == oh && d.meta_id == sc.other_meta_id)) && d.amount < cap {
                     let take: i64 = std.num.min(sc.other_count.to_i64(), cap - d.amount)
                     let nd: ItemStoreData = ItemStoreData { item_hash: oh, meta_id: sc.other_meta_id, amount: if sp.creative { MI_I32_MAX } else { d.amount + take }, locked: d.locked }
-                    let nm: u32 = comp_write_item_store(sc.self_meta_id, nd, true)
+                    let nm: u32 = comp_try_write_item_store(sc.self_meta_id, nd, true)
+                    if nm == META_ID_INVALID { return }
                     let rem: u32 = sc.other_count - take.to_u32()
                     if marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, if rem == 0u32 { 0u64 } else { oh }, if rem == 0u32 { 0u32 } else { sc.other_meta_id }, rem) {
                         marrow.Core.cancel_event()
@@ -916,8 +1430,8 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
                 let ms: i64 = hk_max_stack(st.cat, d.item_hash, d.meta_id).to_i64()
                 let take: i64 = if sp.creative { ms } else { std.num.min(ms, d.amount) }
                 let nd: ItemStoreData = ItemStoreData { item_hash: d.item_hash, meta_id: d.meta_id, amount: if sp.creative { MI_I32_MAX } else { d.amount - take }, locked: d.locked }
-                let nm: u32 = comp_write_item_store(sc.self_meta_id, nd, true)
-                if marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, d.item_hash, d.meta_id, take.to_u32()) {
+                let nm: u32 = comp_try_write_item_store(sc.self_meta_id, nd, true)
+                if nm != META_ID_INVALID && marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, d.item_hash, d.meta_id, take.to_u32()) {
                     marrow.Core.cancel_event()
                 }
             }
@@ -931,9 +1445,11 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
         if bc > 0i64 && sc.other_count > 0u32 && (d.item_hash == 0u64 || d.item_hash == oh) && d.amount < PSU_MAX_BATTERIES {
             let take: i64 = std.num.min(sc.other_count.to_i64(), PSU_MAX_BATTERIES - d.amount)
             let na: i64 = d.amount + take
-            let m1: u32 = comp_write_item_store(sc.self_meta_id, ItemStoreData { item_hash: oh, meta_id: 0u32, amount: na, locked: false }, false)
+            let m1: u32 = comp_try_write_item_store(sc.self_meta_id, ItemStoreData { item_hash: oh, meta_id: 0u32, amount: na, locked: false }, false)
+            if m1 == META_ID_INVALID { return }
             let eu: i64 = comp_read_i64_nn(sc.self_meta_id, st.cat.c_energy)
-            let m2: u32 = comp_write_energy(m1, eu, na * bc)
+            let m2: u32 = comp_try_write_energy(m1, eu, na * bc)
+            if m2 == META_ID_INVALID { return }
             let rem: u32 = sc.other_count - take.to_u32()
             if marrow.WorldWrite.item_stack_click_set_result(sh, m2, 1u32, if rem == 0u32 { 0u64 } else { oh }, 0u32, rem) {
                 marrow.Core.cancel_event()
@@ -942,9 +1458,11 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
             let take: i64 = std.num.min(64i64, d.amount)
             let na: i64 = d.amount - take
             let bc2: i64 = cat_battery_cap(st.cat, d.item_hash)
-            let m1: u32 = comp_write_item_store(sc.self_meta_id, ItemStoreData { item_hash: d.item_hash, meta_id: 0u32, amount: na, locked: false }, false)
+            let m1: u32 = comp_try_write_item_store(sc.self_meta_id, ItemStoreData { item_hash: d.item_hash, meta_id: 0u32, amount: na, locked: false }, false)
+            if m1 == META_ID_INVALID { return }
             let eu: i64 = comp_read_i64_nn(sc.self_meta_id, st.cat.c_energy)
-            let m2: u32 = comp_write_energy(m1, std.num.min(eu, na * bc2), na * bc2)
+            let m2: u32 = comp_try_write_energy(m1, std.num.min(eu, na * bc2), na * bc2)
+            if m2 == META_ID_INVALID { return }
             if marrow.WorldWrite.item_stack_click_set_result(sh, m2, 1u32, d.item_hash, 0u32, take.to_u32()) {
                 marrow.Core.cancel_event()
             }
@@ -953,12 +1471,19 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
     }
     // Steam Mining Drill fuel insertion.
     if sh == st.cat.h_steam_drill && oh != 0u64 && sc.other_count > 0u32 {
-        let ft: u32 = cat_fuel_ticks(st.cat, oh)
-        if ft > 0u32 && oh != st.cat.h_lava_bucket {
+        let (ft, rem_h) = hk_prime_fuel(mut st, 0i32, oh, sc.other_meta_id)
+        if ft > 0u32 && (rem_h == 0u64 || sc.other_count == 1u32) {
             let cur: u32 = comp_read_u32(sc.self_meta_id, st.cat.c_drill_fuel)
-            let nm: u32 = comp_write_u32(sc.self_meta_id, KEY_DRILL_FUEL, cur + ft)
-            let rem: u32 = sc.other_count - 1u32
-            if marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, if rem == 0u32 { 0u64 } else { oh }, if rem == 0u32 { 0u32 } else { sc.other_meta_id }, rem) {
+            let next_f: u32 = if cur > 0x7FFF_FFFFu32 - ft { 0x7FFF_FFFFu32 } else { cur + ft }
+            let nm: u32 = comp_try_write_u32(sc.self_meta_id, KEY_DRILL_FUEL, next_f)
+            if nm == META_ID_INVALID { return }
+            let (out_h, out_m, out_c) = if rem_h != 0u64 {
+                (rem_h, 0u32, 1u32)
+            } else {
+                let rem: u32 = sc.other_count - 1u32
+                (if rem == 0u32 { 0u64 } else { oh }, if rem == 0u32 { 0u32 } else { sc.other_meta_id }, rem)
+            }
+            if marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, out_h, out_m, out_c) {
                 marrow.Core.cancel_event()
             }
         }
@@ -971,8 +1496,8 @@ priv fn hk_handle_stack_click(mut st: MiLiveState) needs { marrow.WorldRead, mar
             let cap: i64 = if sh == st.cat.h_diesel_jetpack { DIESEL_JETPACK_CAP_MB } else { DIESEL_TOOL_CAP_MB }
             let fd: FluidItemData = comp_read_fluid(st.cat, sc.self_meta_id)
             if (fd.fluid_hash == 0u64 || fd.fluid_hash == fh) && fd.amount + BUCKET_MB <= cap {
-                let nm: u32 = comp_write_fluid(st.cat, sc.self_meta_id, FluidItemData { fluid_hash: fh, amount: fd.amount + BUCKET_MB, locked: false }, false)
-                if marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, st.cat.h_bucket, 0u32, 1u32) {
+                let nm: u32 = comp_try_write_fluid(st.cat, sc.self_meta_id, FluidItemData { fluid_hash: fh, amount: fd.amount + BUCKET_MB, locked: false }, false)
+                if nm != META_ID_INVALID && marrow.WorldWrite.item_stack_click_set_result(sh, nm, 1u32, st.cat.h_bucket, 0u32, 1u32) {
                     marrow.Core.cancel_event()
                 }
             }
@@ -990,6 +1515,23 @@ priv fn hk_tick_players(mut st: MiLiveState) needs { marrow.WorldRead, marrow.Wo
             st.last_pid = pid
             if marrow.WorldRead.player_vitals(pid) is .Some(v) {
                 let creative: bool = v.game_mode == marrow.GAME_MODE_CREATIVE || v.game_mode == marrow.GAME_MODE_SPECTATOR
+                let on_ground: bool = (v.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32
+                let fall_flying: bool = (v.flags & marrow.PLAYER_FLAG_FALL_FLYING) != 0u32
+                let sneaking: bool = (v.flags & marrow.PLAYER_FLAG_SNEAKING) != 0u32
+                let eid: ai.EntityId = ai.EntityId { bits: pid.to_u64() | (1u64 << 32u64) }
+                let (ppos, pyaw, ppitch): (marrow.Vec3d, f32, f32) = match marrow.WorldRead.player_pose(pid) {
+                    .Some(pp) => pp,
+                    .None => (marrow.WorldRead.player_pos(pid), 0.0f32, 0.0f32),
+                }
+                let pdim: i32 = marrow.WorldRead.player_dim(pid)
+                let eye_y: f64 = ppos.y + (if sneaking { 1.27f64 } else { 1.62f64 })
+                let (ldx, ldy, ldz) = mi_look_vec(pyaw, ppitch)
+
+                // Per-hit sub-pipe pick-block update for nearby multi-pipe blocks (every 2 ticks).
+                if (st.server_tick & 1u64) == 0u64 && !st.world.pipes.is_empty() {
+                    hk_update_pipe_pick(mut st, pdim, ppos.x, eye_y, ppos.z, ldx, ldy, ldz)
+                }
+
                 let ch: MiStack = stack_from_handle(marrow.WorldRead.player_slot_get(pid, SLOT_CHESTPLATE))
                 let want_flight: bool = false
                 let want_glide: bool = false
@@ -1001,31 +1543,123 @@ priv fn hk_tick_players(mut st: MiLiveState) needs { marrow.WorldRead, marrow.Wo
                     if on && eu >= GRAVI_FLIGHT_COST {
                         want_flight = true
                         if (v.flags & marrow.PLAYER_FLAG_FLYING) != 0u32 && !creative {
-                            let nm: u32 = comp_write_energy(ch.meta_id, eu - GRAVI_FLIGHT_COST, GRAVI_ENERGY_CAP)
-                            let _ = marrow.WorldWrite.set_player_slot(pid, SLOT_CHESTPLATE, stack_to_handle(MiStack.new(ch.item_hash, nm, 1u32)))
+                            let nm: u32 = comp_try_write_energy(ch.meta_id, eu - GRAVI_FLIGHT_COST, GRAVI_ENERGY_CAP)
+                            if nm != META_ID_INVALID {
+                                let _ = marrow.WorldWrite.set_player_slot(pid, SLOT_CHESTPLATE, stack_to_handle(MiStack.new(ch.item_hash, nm, 1u32)))
+                            }
                         }
                     }
                 } else if ch.item_hash == st.cat.h_diesel_jetpack {
                     let on: bool = comp_read_u32(ch.meta_id, st.cat.c_activated) != 0u32
                     let fd: FluidItemData = comp_read_fluid(st.cat, ch.meta_id)
-                    if on && fd.amount > 0i64 && cat_fluid_fuel_eu(st.cat, fd.fluid_hash) > 0i64 {
+                    let epm: i64 = cat_fluid_fuel_eu(st.cat, fd.fluid_hash)
+                    if on && fd.amount > 0i64 && epm > 0i64 {
                         want_glide = true
-                        let jumping: bool = (v.flags & marrow.PLAYER_FLAG_JUMPING) != 0u32
-                        let gi: u64 = 0u64
-                        while gi < st.gear.len() {
-                            if st.gear[gi].pid == pid && (st.gear[gi].jp_mask & 1u8) != 0u8 { jumping = true }
-                            gi += 1u64
-                        }
-                        if jumping && (v.flags & marrow.PLAYER_FLAG_ON_GROUND) == 0u32 {
-                            let nvy: f32 = std.num.min((v.vy + 0.14f64).to_f32(), 0.65f32)
-                            let _ = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_SET_THRUST | marrow.MOVE_NO_FALL_DAMAGE, 0.0f32, 0.0f32, 0.0f32, v.vx.to_f32(), nvy, v.vz.to_f32())
-                            if !creative && (st.server_tick % 4u64) == 0u64 {
-                                let nm: u32 = comp_write_fluid(st.cat, ch.meta_id, FluidItemData { fluid_hash: fd.fluid_hash, amount: fd.amount - 1i64, locked: false }, false)
-                                let _ = marrow.WorldWrite.set_player_slot(pid, SLOT_CHESTPLATE, stack_to_handle(MiStack.new(ch.item_hash, nm, 1u32)))
+                        if !on_ground {
+                            let jumping: bool = (v.flags & marrow.PLAYER_FLAG_JUMPING) != 0u32
+                            let gi: u64 = 0u64
+                            while gi < st.gear.len() {
+                                if st.gear[gi].pid == pid && (st.gear[gi].jp_mask & 1u8) != 0u8 { jumping = true }
+                                gi += 1u64
+                            }
+                            let drain: i64 = if jumping { 2i64 } else { 1i64 }
+                            if jumping {
+                                let (nvx, nvy, nvz, changed) = jetpack_step_vel(epm, v.vx, v.vy, v.vz, pyaw, ppitch, fall_flying)
+                                let mfl: u32 = marrow.MOVE_RESET_FLY_TICKS
+                                    | (if !fall_flying { marrow.MOVE_NO_FALL_DAMAGE } else { 0u32 })
+                                    | (if changed { marrow.MOVE_SET_THRUST | marrow.MOVE_NO_SYNC_VELOCITY } else { 0u32 })
+                                let _ = marrow.WorldWrite.player_set_move(pid, mfl, 0.0f32, 0.0f32, 0.0f32, nvx, nvy, nvz)
+                            }
+                            if !creative {
+                                let na: i64 = if fd.amount > drain { fd.amount - drain } else { 0i64 }
+                                let nm: u32 = comp_try_write_fluid(st.cat, ch.meta_id, FluidItemData { fluid_hash: fd.fluid_hash, amount: na, locked: false }, false)
+                                if nm != META_ID_INVALID {
+                                    let _ = marrow.WorldWrite.set_player_slot(pid, SLOT_CHESTPLATE, stack_to_handle(MiStack.new(ch.item_hash, nm, 1u32)))
+                                }
                             }
                         }
                     }
                 }
+
+                // Dynamic mining speed (GAP-JDT-07): Steam Drill (0 unpowered, 4x 1x1, slowest-block 3x3) & Diesel tools (1.0 empty, 1+eu/8 fueled).
+                let want_mult: f32 = 1.0f32
+                let want_bpos: bool = false
+                let bpos: BlockCoord = BlockCoord.new(0i32, 0i32, 0i32, 0i32)
+                let bpos_mult: f32 = 1.0f32
+                if !creative {
+                    let sel: u32 = marrow.WorldRead.player_selected_slot(pid.to_u64())
+                    if sel <= 8u32 {
+                        let mh: MiStack = hk_read_slot(st, pid, sel.to_u8())
+                        if mh.item_hash == st.cat.h_steam_drill {
+                            let wt: u32 = comp_read_u32(mh.meta_id, st.cat.c_water)
+                            let ft: u32 = comp_read_u32(mh.meta_id, st.cat.c_drill_fuel)
+                            let powered: bool = wt > 0u32 && ft > 0u32
+                            let is_3x3: bool = ((comp_read_u32_opt(mh.meta_id, st.cat.c_activated) ?? 1u32) != 0u32) && !sneaking
+                            want_mult = mi_tool_break_mult(true, powered, is_3x3, 0i64)
+                            if powered {
+                                if hk_raycast_solid(pdim, ppos.x, eye_y, ppos.z, ldx, ldy, ldz, 5.0f64) is .Some((hp, hf, hsid)) {
+                                    let tc: u32 = marrow.WorldRead.block_tool_check_for(mh.item_hash, mh.meta_id, hsid)
+                                    let supported: bool = (tc & marrow.TOOL_CHECK_ITEM_CORRECT) != 0u32
+                                    if !supported && !is_3x3 {
+                                        // Keep unsupported blocks at 1.0x instead of 4.0x.
+                                        want_bpos = true; bpos = hp; bpos_mult = 0.25f32
+                                    } else if supported && is_3x3 {
+                                        let states: [u32; 9] = [0u32; 9]
+                                        let ticks: [i32; 9] = [-1i32; 9]
+                                        states[0u64] = hsid
+                                        let sc: u64 = 1u64
+                                        let a: i32 = -1i32
+                                        while a <= 1i32 {
+                                            let b: i32 = -1i32
+                                            while b <= 1i32 {
+                                                if a != 0i32 || b != 0i32 {
+                                                    let cp: BlockCoord = hk_aoe_cell(hp, hf, a, b)
+                                                    if !hk_is_mi_tile(st.world, cp) {
+                                                        let csid: u32 = marrow.WorldRead.get_block(cp.dim, cp.x, cp.y, cp.z)
+                                                        if csid != 0u32 && (marrow.WorldRead.block_tool_check_for(mh.item_hash, mh.meta_id, csid) & marrow.TOOL_CHECK_ITEM_CORRECT) != 0u32 {
+                                                            states[sc] = csid
+                                                            sc += 1u64
+                                                        }
+                                                    }
+                                                }
+                                                b += 1i32
+                                            }
+                                            a += 1i32
+                                        }
+                                        if sc > 1u64 && marrow.WorldRead.block_break_ticks(pid, sel, states[0u64..sc], mut ticks) >= 1u32 {
+                                            let ct: i32 = ticks[0u64]
+                                            let mt: i32 = ct
+                                            let k: u64 = 1u64
+                                            while k < sc {
+                                                if ticks[k] > mt { mt = ticks[k] }
+                                                k += 1u64
+                                            }
+                                            if ct >= 1i32 && mt > ct {
+                                                want_bpos = true; bpos = hp
+                                                bpos_mult = std.num.clamp(ct.to_f32() / mt.to_f32(), 0.0001f32, 1.0f32)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if mh.item_hash == st.cat.h_diesel_drill || mh.item_hash == st.cat.h_diesel_chainsaw {
+                            let fd: FluidItemData = comp_read_fluid(st.cat, mh.meta_id)
+                            let epm: i64 = if fd.amount > 0i64 { cat_fluid_fuel_eu(st.cat, fd.fluid_hash) } else { 0i64 }
+                            want_mult = mi_tool_break_mult(false, fd.amount > 0i64 && epm > 0i64, false, epm)
+                            if want_mult != 1.0f32 {
+                                if hk_raycast_solid(pdim, ppos.x, eye_y, ppos.z, ldx, ldy, ldz, 5.0f64) is .Some((hp, _hf, hsid)) {
+                                    let tc: u32 = marrow.WorldRead.block_tool_check_for(mh.item_hash, mh.meta_id, hsid)
+                                    if (tc & marrow.TOOL_CHECK_FAST_TOOL) == 0u32 && (tc & marrow.TOOL_CHECK_ITEM_CORRECT) == 0u32 {
+                                        // Keep unsupported blocks at 1.0f destroy speed.
+                                        want_bpos = true; bpos = hp
+                                        bpos_mult = std.num.clamp(1.0f32 / want_mult, 0.01f32, 100.0f32)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Find/update PlayerGearState.
                 let gidx: u64 = st.gear.len()
                 let g: u64 = 0u64
@@ -1033,8 +1667,9 @@ priv fn hk_tick_players(mut st: MiLiveState) needs { marrow.WorldRead, marrow.Wo
                     if st.gear[g].pid == pid { gidx = g; break }
                     g += 1u64
                 }
-                if gidx == st.gear.len() && (want_flight || want_glide) && st.gear.len() < 256u64 {
-                    st.gear.push(PlayerGearState { pid, flight: false, glide: false, jp_mask: 0u8 })
+                let need_entry: bool = want_flight || want_glide || want_mult != 1.0f32 || want_bpos
+                if gidx == st.gear.len() && need_entry && st.gear.len() < 256u64 {
+                    st.gear.push(PlayerGearState.new(pid))
                 }
                 if gidx < st.gear.len() {
                     if st.gear[gidx].flight != want_flight {
@@ -1045,12 +1680,33 @@ priv fn hk_tick_players(mut st: MiLiveState) needs { marrow.WorldRead, marrow.Wo
                         }
                     }
                     if st.gear[gidx].glide != want_glide {
+                        let was_glide: bool = st.gear[gidx].glide
                         st.gear[gidx].glide = want_glide
-                        let eid: ai.EntityId = ai.EntityId { bits: pid.to_u64() | (1u64 << 32u64) }
                         if want_glide {
                             let _ = marrow.WorldWrite.entity_set_traits(eid, marrow.TRAIT_CAN_GLIDE, 0u32, 0i16, 0i16)
                         } else {
                             let _ = marrow.WorldWrite.entity_set_traits(eid, 0u32, marrow.TRAIT_CAN_GLIDE, 0i16, 0i16)
+                            if was_glide && fall_flying {
+                                let _ = marrow.WorldWrite.player_set_move(pid, marrow.MOVE_STOP_FALL_FLYING, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32)
+                            }
+                        }
+                    }
+                    if st.gear[gidx].break_mult != want_mult {
+                        if marrow.WorldWrite.entity_set_trait_scalar(eid, marrow.TRAIT_STAT_BREAK_SPEED_MULT, want_mult) {
+                            st.gear[gidx].break_mult = want_mult
+                        }
+                    }
+                    if st.gear[gidx].has_bpos && (!want_bpos || st.gear[gidx].bpos != bpos) {
+                        let op: BlockCoord = st.gear[gidx].bpos
+                        let _ = marrow.WorldWrite.player_set_break_speed_mult(eid, op.dim, op.x, op.y, op.z, 1.0f32)
+                        st.gear[gidx].has_bpos = false
+                        st.gear[gidx].bpos_mult = 1.0f32
+                    }
+                    if want_bpos && (!st.gear[gidx].has_bpos || st.gear[gidx].bpos_mult != bpos_mult) {
+                        if marrow.WorldWrite.player_set_break_speed_mult(eid, bpos.dim, bpos.x, bpos.y, bpos.z, bpos_mult) {
+                            st.gear[gidx].has_bpos = true
+                            st.gear[gidx].bpos = bpos
+                            st.gear[gidx].bpos_mult = bpos_mult
                         }
                     }
                 }
@@ -1083,11 +1739,31 @@ priv fn hk_collect_metas(w: MiWorld) -> Vec<(u32, Vec<u8>)> needs { marrow.World
             hk_push_meta(w.machines[i].items[s].stack.meta_id, mut seen, mut out)
             s += 1u64
         }
+        hk_push_meta(w.machines[i].upgrade.meta_id, mut seen, mut out)
+        hk_push_meta(w.machines[i].dyn_rec.out_item.meta_id, mut seen, mut out)
         i += 1u64
     }
     i = 0u64
     while i < w.storages.len() {
         hk_push_meta(w.storages[i].meta_id, mut seen, mut out)
+        i += 1u64
+    }
+    i = 0u64
+    while i < w.pipes.len() {
+        let s: u64 = 0u64
+        while s < 3u64 {
+            let f: u64 = 0u64
+            while f < 6u64 {
+                hk_push_meta(w.pipes[i].slots[s].conns[f].upgrade.meta_id, mut seen, mut out)
+                f += 1u64
+            }
+            s += 1u64
+        }
+        i += 1u64
+    }
+    i = 0u64
+    while i < w.pending_drops.len() {
+        hk_push_meta(w.pending_drops[i].stack.meta_id, mut seen, mut out)
         i += 1u64
     }
     out
@@ -1123,6 +1799,8 @@ pub fn on_config_reload() needs { marrow.Core, marrow.Save } {
     defer marrow.state_release<MiAnchor>(move lease)
     let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
     sl[0u64].cfg = config_load()
+    sl[0u64].fuel_miss.clear()
+    sl[0u64].dyn_miss.clear()
 }
 
 /// Loads `MISV` v1 world state and clears all session-only UI state.
@@ -1143,9 +1821,17 @@ priv fn hk_on_world_load(mut st: MiLiveState) needs { marrow.Core, marrow.WorldR
     st.wg = WgCache.empty()
     st.pipe_sid = 0u32; st.pipe_wl_sid = 0u32; st.water_src_sid = 0u32
     st.render.last_camo_rev = std.u64.MAX
+    st.render.mb_sids = [0u32; 23]
+    st.last_shape_rev = std.u64.MAX
+    st.last_pick_hash = 0u64
+    st.policies_synced = false
+    st.fuel_miss.clear()
+    st.dyn_miss.clear()
+    st.pending_wax.clear()
     st.load_failed = false
     pb_unregister_all(mut st.ports)
     st.cfg = config_load()
+    hk_sync_runtime_policies(mut st)
 
     let probe: [u8; 1] = [0u8; 1]
     let tot: i64 = marrow.Save.load_blob(prim.id_hash_full(MI_SAVE_KEY), mut probe)
@@ -1182,6 +1868,7 @@ priv fn hk_on_world_load(mut st: MiLiveState) needs { marrow.Core, marrow.WorldR
             }
             st.world = move nw
             pb_register_all(mut st.ports, st.cat, st.world)
+            hk_sync_all_pipe_shapes(mut st)
             st.dirty = false
         }
         .None => {
@@ -1199,7 +1886,17 @@ pub fn on_world_save() needs { marrow.Core, marrow.WorldRead, marrow.Save } {
     let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
     if sl[0u64].load_failed { return }
     let metas: Vec<(u32, Vec<u8>)> = hk_collect_metas(sl[0u64].world)
-    let blob: Vec<u8> = encode_world_save(sl[0u64].cat, sl[0u64].world, metas)
+    let extra: [PendingDrop; 3] = [
+        PendingDrop { pos: sl[0u64].screen.pos, stack: if sl[0u64].screen.kind != .None { sl[0u64].screen.carried } else { MiStack.empty() } },
+        PendingDrop { pos: sl[0u64].screen.pos, stack: if sl[0u64].screen.kind != .None { sl[0u64].screen.fh_input } else { MiStack.empty() } },
+        PendingDrop { pos: sl[0u64].screen.pos, stack: if sl[0u64].screen.kind != .None { sl[0u64].screen.fh_hammer } else { MiStack.empty() } },
+    ]
+    let seen_ex: Set<u32> = Set.new<u32>()
+    let ek: u64 = 0u64
+    while ek < metas.len() { let _ = seen_ex.insert(metas[ek].0); ek += 1u64 }
+    ek = 0u64
+    while ek < 3u64 { hk_push_meta(extra[ek].stack.meta_id, mut seen_ex, mut metas); ek += 1u64 }
+    let blob: Vec<u8> = encode_world_save_ex(sl[0u64].cat, sl[0u64].world, metas, extra)
     if marrow.Save.save_blob(prim.id_hash_full(MI_SAVE_KEY), blob.view_of()) {
         sl[0u64].dirty = false
     }
@@ -1271,6 +1968,22 @@ priv fn hk_on_server_tick(mut st: MiLiveState) needs { marrow.Core, marrow.World
     st.server_tick += 1u64
     let tick: u64 = st.server_tick
     hk_ensure_pipe_sids(mut st)
+    hk_sync_runtime_policies(mut st)
+    hk_flush_pending_drops(mut st)
+
+    // Grant minecraft:husbandry/wax_on if vanilla BLOCK_TRANSFORMER changed a waxed block.
+    if !st.pending_wax.is_empty() {
+        let pw: Vec<PendingWax> = std.mem.replace<Vec<PendingWax>>(mut st.pending_wax, Vec.new<PendingWax>())
+        let wi: u64 = 0u64
+        while wi < pw.len() {
+            let w: PendingWax = pw[wi]
+            let nsid: u32 = marrow.WorldRead.get_block(w.pos.dim, w.pos.x, w.pos.y, w.pos.z)
+            if nsid != 0u32 && nsid != w.old_sid {
+                let _ = marrow.WorldWrite.grant_advancement(w.pid, "minecraft:husbandry/wax_on", "")
+            }
+            wi += 1u64
+        }
+    }
 
     // Drain local C2S queue.
     let q: Vec<MiC2s> = std.mem.replace<Vec<MiC2s>>(mut st.local_c2s, Vec.new<MiC2s>())
@@ -1309,11 +2022,34 @@ priv fn hk_on_server_tick(mut st: MiLiveState) needs { marrow.Core, marrow.World
             if st.world.machines[i].needs_rematch || (tick % 20u64) == (i % 20u64) {
                 hk_rematch_multiblock(mut st, i)
             }
+            if kind == MK_MB_BOILER && st.world.machines[i].shape_valid {
+                let hi_k: u64 = 0u64
+                while hi_k < st.world.machines[i].hatches.len() {
+                    let hp: BlockCoord = st.world.machines[i].hatches[hi_k]
+                    if world_find_machine(st.world, hp) is .Some(hmi) {
+                        if st.cat.machines[st.world.machines[hmi].def_idx.to_u64()].kind == MK_ITEM_IN_HATCH {
+                            let hs: u64 = 0u64
+                            while hs < st.world.machines[hmi].items.len() {
+                                let fs: MiStack = st.world.machines[hmi].items[hs].stack
+                                if !fs.is_empty() { let _ = hk_prime_fuel(mut st, pos.dim, fs.item_hash, fs.meta_id) }
+                                hs += 1u64
+                            }
+                        }
+                    }
+                    hi_k += 1u64
+                }
+            }
             if tick_multiblock(st.cat, st.rb, st.cfg, mut st.world, i, mut st.rng) {
                 any_dirty = true
             }
         } else {
+            if kind == MK_BOILER && !st.world.machines[i].items.is_empty() {
+                let fs: MiStack = st.world.machines[i].items[0u64].stack
+                if !fs.is_empty() { let _ = hk_prime_fuel(mut st, pos.dim, fs.item_hash, fs.meta_id) }
+            }
             if tick_single_machine(st.cat, st.rb, st.cfg, mut st.world.machines[i], mut st.rng) {
+                any_dirty = true
+            } else if hk_try_dyn_recipe(mut st, i) {
                 any_dirty = true
             }
         }
@@ -1364,13 +2100,16 @@ priv fn hk_on_server_tick(mut st: MiLiveState) needs { marrow.Core, marrow.World
     world_tick_auto_extract_internal(st.cat, mut st.world)
     world_tick_pipes_internal(st.cat, st.cfg, mut st.world, mut st.pipe_sc, tick)
     pb_tick_external(st.cat, st.cfg, mut st.world, mut st.pipe_sc, tick)
+    if st.last_shape_rev != st.world.pipe_rev {
+        hk_sync_all_pipe_shapes(mut st)
+    }
     hk_tick_players(mut st)
 
     if any_dirty && (tick % 20u64) == 0u64 { marrow.Save.mark_dirty() }
 }
 
 /// Client tick: handles deferred config-screen open, screen-close detection, keybinds, and jetpack input.
-pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net } {
+pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.InputWrite, marrow.WorldRead, marrow.Ui, marrow.Net } {
     let .Some(lease) = hk_claim() else { return }
     defer marrow.state_release<MiAnchor>(move lease)
     let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
@@ -1404,11 +2143,42 @@ pub fn on_client_tick() needs { marrow.Core, marrow.Input, marrow.Ui, marrow.Net
         if marrow.Input.keybind_just_pressed(sl[0u64].cat.kb_toggle_3x3) {
             hk_send_c2s(mut sl[0u64], .ToggleActivate { slot: 1u8 })
         }
-        let mask: u8 = if marrow.Input.key_down(32u32) { 1u8 } else { 0u8 } // GLFW_KEY_SPACE
+        let jump_down: bool = marrow.Input.action_down(marrow.ACTION_JUMP) || marrow.Input.key_down(32u32)
+        let mask: u8 = if jump_down { 1u8 } else { 0u8 }
         if mask != sl[0u64].last_jp_mask {
             sl[0u64].last_jp_mask = mask
             hk_send_c2s(mut sl[0u64], .JetpackInput { mask })
         }
+        if jump_down {
+            let lpid: u32 = if sl[0u64].last_pid != 0u32 { sl[0u64].last_pid } else { marrow.LOCAL_PLAYER_ID }
+            if marrow.WorldRead.player_vitals(lpid) is .Some(v) {
+                let on_ground: bool = (v.flags & marrow.PLAYER_FLAG_ON_GROUND) != 0u32
+                let dead: bool = (v.flags & marrow.PLAYER_FLAG_DEAD) != 0u32
+                let spec: bool = v.game_mode == marrow.GAME_MODE_SPECTATOR
+                if !on_ground && !dead && !spec {
+                    let ch: MiStack = stack_from_handle(marrow.WorldRead.player_slot_get(lpid, SLOT_CHESTPLATE))
+                    if ch.item_hash == sl[0u64].cat.h_diesel_jetpack && comp_read_u32(ch.meta_id, sl[0u64].cat.c_activated) != 0u32 {
+                        let fd: FluidItemData = comp_read_fluid(sl[0u64].cat, ch.meta_id)
+                        let epm: i64 = cat_fluid_fuel_eu(sl[0u64].cat, fd.fluid_hash)
+                        if fd.amount > 0i64 && epm > 0i64 {
+                            let ff: bool = (v.flags & marrow.PLAYER_FLAG_FALL_FLYING) != 0u32
+                            let (_pp, yaw, pitch): (marrow.Vec3d, f32, f32) = match marrow.WorldRead.player_pose(lpid) {
+                                .Some(pp) => pp,
+                                .None => (marrow.Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 0.0f32, 0.0f32),
+                            }
+                            let (nvx, nvy, nvz, changed) = jetpack_step_vel(epm, v.vx, v.vy, v.vz, yaw, pitch, ff)
+                            if changed {
+                                let vfl: u32 = marrow.LOCAL_VEL_SET | (if !ff { marrow.LOCAL_VEL_RESET_FALL_DISTANCE } else { 0u32 })
+                                let _ = marrow.InputWrite.local_player_set_velocity(nvx, nvy, nvz, vfl)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    } else if sl[0u64].last_jp_mask != 0u8 {
+        sl[0u64].last_jp_mask = 0u8
+        hk_send_c2s(mut sl[0u64], .JetpackInput { mask: 0u8 })
     }
 }
 
@@ -1551,7 +2321,7 @@ priv fn hk_on_block_place(mut st: MiLiveState, ev: marrow.EventContext) needs { 
                     if held.item_hash == bh { pmid = held.meta_id }
                 }
             }
-            if pmid != 0u32 {
+            if pmid != 0u32 && pmid != META_ID_INVALID {
                 if st.cat.storages[si].is_tank {
                     let fd: FluidItemData = comp_read_fluid(st.cat, pmid)
                     st.world.storages[wi].res_hash = fd.fluid_hash
@@ -1584,12 +2354,40 @@ pub fn on_block_break() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
 priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data, marrow.Save } {
     let pos: BlockCoord = BlockCoord.new(ev.dim, ev.x, ev.y, ev.z)
     let creative: bool = (ev.flags & EV_CREATIVE) != 0u32
-
-    if st.screen.kind != .None && st.screen.pos == pos {
-        hk_close_screen_server(mut st)
-    }
+    let committed: bool = (ev.flags & EV_COMMITTED) != 0u32
 
     if world_find_machine(st.world, pos) is .Some(mi) {
+        // Drop each stack in-place; if cancellable and the very first drop fails, cancel with zero mutation.
+        let any_dropped: bool = false
+        let s: u64 = 0u64
+        while s < st.world.machines[mi].items.len() {
+            let it: MiStack = st.world.machines[mi].items[s].stack
+            if !it.is_empty() {
+                if !any_dropped && !committed {
+                    if !hk_try_drop_raw(pos, it) { marrow.Core.cancel_event(); return }
+                    any_dropped = true
+                } else {
+                    hk_drop_at(mut st, pos, it)
+                    any_dropped = true
+                }
+                st.world.machines[mi].items[s].stack = MiStack.empty()
+            }
+            s += 1u64
+        }
+        let upg: MiStack = st.world.machines[mi].upgrade
+        if !upg.is_empty() {
+            if !any_dropped && !committed {
+                if !hk_try_drop_raw(pos, upg) { marrow.Core.cancel_event(); return }
+                any_dropped = true
+            } else {
+                hk_drop_at(mut st, pos, upg)
+                any_dropped = true
+            }
+            st.world.machines[mi].upgrade = MiStack.empty()
+        }
+        if st.screen.kind != .None && st.screen.pos == pos {
+            hk_close_screen_server(mut st)
+        }
         let last: u64 = st.world.machines.len() - 1u64
         let m: MachineNode = if mi != last {
             let tail: MachineNode = try { st.world.machines.pop()? } catch { NotFound { .. } => return }
@@ -1597,16 +2395,14 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
         } else {
             try { st.world.machines.pop()? } catch { NotFound { .. } => return }
         }
-        let s: u64 = 0u64
-        while s < m.items.len() { hk_drop_at(pos, m.items[s].stack); s += 1u64 }
-        hk_drop_at(pos, m.upgrade)
-        if m.has_rs_mod { hk_drop_at(pos, MiStack.new(st.cat.h_rs_module, if m.rs_low { comp_write_low_signal(0u32, true) } else { 0u32 }, 1u32)) }
-        if m.has_overdrive { hk_drop_at(pos, MiStack.new(st.cat.h_overdrive, 0u32, 1u32)) }
+        if m.has_rs_mod { hk_drop_at(mut st, pos, MiStack.new(st.cat.h_rs_module, if m.rs_low { comp_write_low_signal(0u32, true) } else { 0u32 }, 1u32)) }
+        if m.has_overdrive { hk_drop_at(mut st, pos, MiStack.new(st.cat.h_overdrive, 0u32, 1u32)) }
         if (st.cat.machines[m.def_idx.to_u64()].flags & MF_HULL_SWAP) != 0u32 && m.hull_tier >= 1u8 && m.hull_tier <= 4u8 {
-            hk_drop_at(pos, MiStack.new(st.cat.h_hulls[(m.hull_tier - 1u8).to_u64()], 0u32, 1u32))
+            hk_drop_at(mut st, pos, MiStack.new(st.cat.h_hulls[(m.hull_tier - 1u8).to_u64()], 0u32, 1u32))
         }
         pb_unregister_pos(mut st.ports, pos)
         pipe_refresh_neighbors(st.cat, mut st.world, pos)
+        hk_sync_all_pipe_shapes(mut st)
         world_mark_mb_dirty(mut st.world, st.cat, pos)
         hk_mark_dirty(mut st)
         return
@@ -1614,51 +2410,102 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
 
     if world_find_storage(st.world, pos) is .Some(wi) {
         let sn: StorageNode = st.world.storages[wi]
+        let sp: StorageSpec = st.cat.storages[sn.spec_idx.to_u64()]
+        let need_drop: bool = !creative || sn.amount > 0i64 || sn.locked
+        if need_drop {
+            let famt: i64 = if sp.is_tank && sp.creative && sn.res_hash != 0u64 { BUCKET_MB } else { sn.amount }
+            let mid: u32 = if sp.is_tank {
+                comp_try_write_fluid(st.cat, 0u32, FluidItemData { fluid_hash: sn.res_hash, amount: famt, locked: sn.locked }, true)
+            } else {
+                comp_try_write_item_store(0u32, ItemStoreData { item_hash: sn.res_hash, meta_id: sn.meta_id, amount: sn.amount, locked: sn.locked }, true)
+            }
+            if mid == META_ID_INVALID {
+                if !committed { marrow.Core.cancel_event(); return }
+                // Committed removal with failed component intern: preserve barrel contents as raw drops.
+                marrow.Core.suppress_vanilla_drops()
+                if !creative { hk_drop_at(mut st, pos, MiStack.new(sp.hash, 0u32, 1u32)) }
+                if !sp.is_tank && !sp.creative && sn.amount > 0i64 && sn.res_hash != 0u64 {
+                    hk_drop_many_i64(mut st, pos, sn.res_hash, sn.meta_id, sn.amount)
+                }
+            } else {
+                let ds: MiStack = MiStack.new(sp.hash, mid, 1u32)
+                if !hk_try_drop_raw(pos, ds) {
+                    if !committed { marrow.Core.cancel_event(); return }
+                    hk_queue_pending_drop(mut st, pos, ds)
+                }
+                marrow.Core.suppress_vanilla_drops()
+            }
+        } else {
+            marrow.Core.suppress_vanilla_drops()
+        }
+        if st.screen.kind != .None && st.screen.pos == pos {
+            hk_close_screen_server(mut st)
+        }
         let last: u64 = st.world.storages.len() - 1u64
         if wi != last { st.world.storages[wi] = st.world.storages[last] }
         let _ = try { st.world.storages.pop()? } catch { NotFound { .. } => sn }
-        let sp: StorageSpec = st.cat.storages[sn.spec_idx.to_u64()]
-        marrow.Core.suppress_vanilla_drops()
-        if !creative || sn.amount > 0i64 || sn.locked {
-            let mid: u32 = if sp.is_tank {
-                comp_write_fluid(st.cat, 0u32, FluidItemData { fluid_hash: sn.res_hash, amount: sn.amount, locked: sn.locked }, true)
-            } else {
-                comp_write_item_store(0u32, ItemStoreData { item_hash: sn.res_hash, meta_id: sn.meta_id, amount: sn.amount, locked: sn.locked }, true)
-            }
-            hk_drop_at(pos, MiStack.new(sp.hash, mid, 1u32))
-        }
         pb_unregister_pos(mut st.ports, pos)
         pipe_refresh_neighbors(st.cat, mut st.world, pos)
+        hk_sync_all_pipe_shapes(mut st)
         hk_mark_dirty(mut st)
         return
     }
 
     if world_find_pipe(st.world, pos) is .Some(pi) {
-        let last: u64 = st.world.pipes.len() - 1u64
-        let pn: PipeBlockNode = if pi != last {
-            let tail: PipeBlockNode = try { st.world.pipes.pop()? } catch { NotFound { .. } => return }
-            std.mem.replace<PipeBlockNode>(mut st.world.pipes[pi], move tail)
-        } else {
-            try { st.world.pipes.pop()? } catch { NotFound { .. } => return }
+        if st.screen.kind != .None && st.screen.pos == pos {
+            hk_close_screen_server(mut st)
         }
-        marrow.Core.suppress_vanilla_drops()
+        let any_dropped: bool = false
         let s: u64 = 0u64
         while s < 3u64 {
-            let pt: u8 = pn.slots[s].pipe_type
+            let pt: u8 = st.world.pipes[pi].slots[s].pipe_type
             if pt != PIPE_NONE && pt.to_u64() < st.cat.pipes.len() {
-                if !creative { hk_drop_at(pos, MiStack.new(st.cat.pipes[pt.to_u64()].hash, 0u32, 1u32)) }
+                if !creative {
+                    let ps_drop: MiStack = MiStack.new(st.cat.pipes[pt.to_u64()].hash, 0u32, 1u32)
+                    if !any_dropped && !committed {
+                        if !hk_try_drop_raw(pos, ps_drop) { marrow.Core.cancel_event(); return }
+                    } else {
+                        hk_drop_at(mut st, pos, ps_drop)
+                    }
+                    any_dropped = true
+                }
                 let f: u64 = 0u64
                 while f < 6u64 {
-                    hk_drop_at(pos, pn.slots[s].conns[f].upgrade)
+                    let u: MiStack = st.world.pipes[pi].slots[s].conns[f].upgrade
+                    if !u.is_empty() {
+                        if !any_dropped && !committed {
+                            if !hk_try_drop_raw(pos, u) { marrow.Core.cancel_event(); return }
+                        } else {
+                            hk_drop_at(mut st, pos, u)
+                        }
+                        any_dropped = true
+                        st.world.pipes[pi].slots[s].conns[f].upgrade = MiStack.empty()
+                    }
                     f += 1u64
                 }
             }
             s += 1u64
         }
+        let last: u64 = st.world.pipes.len() - 1u64
+        if pi != last {
+            let tail: PipeBlockNode = try { st.world.pipes.pop()? } catch { NotFound { .. } => return }
+            let _ = std.mem.replace<PipeBlockNode>(mut st.world.pipes[pi], move tail)
+        } else {
+            let _ = try { st.world.pipes.pop()? } catch { NotFound { .. } => return }
+        }
+        marrow.Core.suppress_vanilla_drops()
+        let empty_b: [content.QuarterBox; 0] = []
+        let _ = marrow.WorldWrite.set_block_shape(pos.dim, pos.x, pos.y, pos.z, 0u8, empty_b, 0u64)
+        let _ = marrow.WorldWrite.set_block_imitate(pos.dim, pos.x, pos.y, pos.z, 0u32, 0.0f32, 0u32)
         pipe_refresh_neighbors(st.cat, mut st.world, pos)
         st.world.pipe_rev += 1u64
+        hk_sync_all_pipe_shapes(mut st)
         hk_mark_dirty(mut st)
         return
+    }
+
+    if st.screen.kind != .None && st.screen.pos == pos {
+        hk_close_screen_server(mut st)
     }
 
     if world_find_special(st.world, pos) is .Some(spi) {
@@ -1667,13 +2514,14 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
         let _ = try { st.world.specials.pop()? } catch { NotFound { .. } => SpecialNode { pos, kind: 0u8 } }
         pb_unregister_pos(mut st.ports, pos)
         pipe_refresh_neighbors(st.cat, mut st.world, pos)
+        hk_sync_all_pipe_shapes(mut st)
         hk_mark_dirty(mut st)
         return
     }
 
     world_mark_mb_dirty(mut st.world, st.cat, pos)
 
-    // Diesel tool fuel drain & Steam Drill 3x3 mining.
+    // Diesel tool fuel drain (and unpowered no-harvest) & Steam Drill 3x3 mining.
     if ev.player_id != 0u32 && !creative && !st.in_aoe_break {
         let sel: u32 = marrow.WorldRead.player_selected_slot(ev.player_id.to_u64())
         if sel <= 8u32 {
@@ -1681,8 +2529,15 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
             if mh.item_hash == st.cat.h_diesel_drill || mh.item_hash == st.cat.h_diesel_chainsaw {
                 let fd: FluidItemData = comp_read_fluid(st.cat, mh.meta_id)
                 if fd.amount > 0i64 {
-                    let nm: u32 = comp_write_fluid(st.cat, mh.meta_id, FluidItemData { fluid_hash: fd.fluid_hash, amount: fd.amount - 1i64, locked: false }, false)
-                    let _ = hk_write_slot(mut st, ev.player_id, sel.to_u8(), MiStack.new(mh.item_hash, nm, 1u32))
+                    let nm: u32 = comp_try_write_fluid(st.cat, mh.meta_id, FluidItemData { fluid_hash: fd.fluid_hash, amount: fd.amount - 1i64, locked: false }, false)
+                    if nm != META_ID_INVALID {
+                        let _ = hk_write_slot(mut st, ev.player_id, sel.to_u8(), MiStack.new(mh.item_hash, nm, 1u32))
+                    }
+                } else if ev.block_state_id != 0u32 {
+                    let tc: u32 = marrow.WorldRead.block_tool_check_for(0u64, 0u32, ev.block_state_id)
+                    if (tc & marrow.TOOL_CHECK_NEEDS_TOOL) != 0u32 {
+                        marrow.Core.suppress_vanilla_drops()
+                    }
                 }
             } else if mh.item_hash == st.cat.h_steam_drill {
                 let wt: u32 = comp_read_u32(mh.meta_id, st.cat.c_water)
@@ -1691,9 +2546,11 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
                 if wt > 0u32 && ft > 0u32 {
                     let nw: u32 = if wt > 10u32 { wt - 10u32 } else { 0u32 }
                     let nf: u32 = if ft > 10u32 { ft - 10u32 } else { 0u32 }
-                    let m1: u32 = comp_write_u32(mh.meta_id, KEY_WATER, nw)
-                    let m2: u32 = comp_write_u32(m1, KEY_DRILL_FUEL, nf)
-                    let _ = hk_write_slot(mut st, ev.player_id, sel.to_u8(), MiStack.new(mh.item_hash, m2, 1u32))
+                    let m1: u32 = comp_try_write_u32(mh.meta_id, KEY_WATER, nw)
+                    let m2: u32 = if m1 != META_ID_INVALID { comp_try_write_u32(m1, KEY_DRILL_FUEL, nf) } else { META_ID_INVALID }
+                    if m2 != META_ID_INVALID {
+                        let _ = hk_write_slot(mut st, ev.player_id, sel.to_u8(), MiStack.new(mh.item_hash, m2, 1u32))
+                    }
                     if a3 && (ev.flags & EV_SNEAKING) == 0u32 {
                         st.in_aoe_break = true
                         let a: i32 = -1i32
@@ -1701,18 +2558,24 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
                             let b: i32 = -1i32
                             while b <= 1i32 {
                                 if a != 0i32 || b != 0i32 {
-                                    let tp: BlockCoord = if ev.face == DIR_UP || ev.face == DIR_DOWN {
-                                        BlockCoord.new(pos.dim, pos.x + a, pos.y, pos.z + b)
-                                    } else if ev.face == DIR_EAST || ev.face == DIR_WEST {
-                                        BlockCoord.new(pos.dim, pos.x, pos.y + a, pos.z + b)
-                                    } else {
-                                        BlockCoord.new(pos.dim, pos.x + a, pos.y + b, pos.z)
-                                    }
-                                    let tsid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
-                                    let tnm: str = hk_state_name(tsid)
-                                    if tsid != 0u32 && tnm != "minecraft:bedrock" && !tnm.starts_with("modern_industrialization:") && !tnm.contains("air") && !tnm.starts_with("minecraft:water") && !tnm.starts_with("minecraft:lava") {
-                                        let _ = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, tsid, ev.player_id, sel.to_u16(), 0u64, 0u32, 0u32)
-                                        marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, 0u32)
+                                    let tp: BlockCoord = hk_aoe_cell(pos, ev.face, a, b)
+                                    if !hk_is_mi_tile(st.world, tp) {
+                                        let tsid: u32 = marrow.WorldRead.get_block(tp.dim, tp.x, tp.y, tp.z)
+                                        if tsid != 0u32 {
+                                            let tc: u32 = marrow.WorldRead.block_tool_check_for(mh.item_hash, mh.meta_id, tsid)
+                                            let f_in: [u32; 1] = [tsid]
+                                            let f_out: [marrow.BlockFacts; 1] = [marrow.block_facts_empty()]
+                                            let _ = marrow.WorldRead.block_facts(f_in, mut f_out)
+                                            let tnm: str = hk_state_name(tsid)
+                                            if (tc & marrow.TOOL_CHECK_ITEM_CORRECT) != 0u32 && f_out[0u64].hardness >= 0.0f32
+                                                && tnm != "minecraft:bedrock" && !tnm.contains("air")
+                                                && !tnm.starts_with("minecraft:water") && !tnm.starts_with("minecraft:lava")
+                                                && tnm != "modern_industrialization:forge_hammer"
+                                            {
+                                                let _ = marrow.WorldWrite.drop_block_loot(tp.dim, tp.x, tp.y, tp.z, tsid, ev.player_id, sel.to_u16(), 0u64, 0u32, 0u32)
+                                                marrow.WorldWrite.set_block(tp.dim, tp.x, tp.y, tp.z, 0u32)
+                                            }
+                                        }
                                     }
                                 }
                                 b += 1i32
@@ -1721,6 +2584,8 @@ priv fn hk_on_block_break(mut st: MiLiveState, ev: marrow.EventContext) needs { 
                         }
                         st.in_aoe_break = false
                     }
+                } else if !committed {
+                    marrow.Core.cancel_event()
                 }
             }
         }
@@ -1792,20 +2657,26 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         // Adding another pipe into the same block (up to 3)!
         if cat_find_pipe(st.cat, held.item_hash) is .Some(pt) {
             if st.last_pipe_tick == st.server_tick { marrow.Core.cancel_event(); return }
-            if !sneak && hk_try_place_pipe(mut st, pos, pt.to_u8()) {
-                st.last_pipe_tick = st.server_tick
-                if !creative && hs < 36u16 { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
-                hk_mark_dirty(mut st)
-                marrow.Core.cancel_event()
-                return
+            let tgt: BlockCoord = if !sneak { pos } else { coord_step(pos, ev.face) }
+            if !creative && hs >= 36u16 { marrow.Core.cancel_event(); return }
+            let can_add: bool = if world_find_pipe(st.world, tgt) is .Some(tpi) {
+                pipe_find_slot(st.world.pipes[tpi], pt.to_u8()).is_none() && pipe_count(st.world.pipes[tpi]) < 3u32
+            } else {
+                let (ok_aw, _w) = hk_is_air_or_water(marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z))
+                ok_aw
             }
-            let adj: BlockCoord = coord_step(pos, ev.face)
-            if sneak && hk_try_place_pipe(mut st, adj, pt.to_u8()) {
-                st.last_pipe_tick = st.server_tick
-                if !creative && hs < 36u16 { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
-                hk_mark_dirty(mut st)
-                marrow.Core.cancel_event()
-                return
+            if can_add {
+                if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) {
+                    marrow.Core.cancel_event(); return
+                }
+                if hk_try_place_pipe(mut st, tgt, pt.to_u8()) {
+                    st.last_pipe_tick = st.server_tick
+                    hk_mark_dirty(mut st)
+                } else if !creative {
+                    if !hk_write_slot(mut st, pid, hs.to_u8(), held) {
+                        hk_drop_at(mut st, pos, MiStack.new(held.item_hash, held.meta_id, 1u32))
+                    }
+                }
             }
             marrow.Core.cancel_event()
             return
@@ -1821,10 +2692,11 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
                 // Remove single targeted sub-pipe (drop pipe + its motor upgrades).
                 let pt: u8 = st.world.pipes[pi].slots[ps].pipe_type
                 if pt != PIPE_NONE {
-                    if !creative { hk_drop_at(pos, MiStack.new(st.cat.pipes[pt.to_u64()].hash, 0u32, 1u32)) }
+                    if !creative { hk_drop_at(mut st, pos, MiStack.new(st.cat.pipes[pt.to_u64()].hash, 0u32, 1u32)) }
                     let f: u64 = 0u64
                     while f < 6u64 {
-                        hk_drop_at(pos, st.world.pipes[pi].slots[ps].conns[f].upgrade)
+                        let u: MiStack = st.world.pipes[pi].slots[ps].conns[f].upgrade
+                        hk_drop_at(mut st, pos, u)
                         f += 1u64
                     }
                     st.world.pipes[pi].slots[ps] = PipeSlot.empty()
@@ -1836,10 +2708,14 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
                         } else {
                             let _ = try { st.world.pipes.pop()? } catch { NotFound { .. } => return }
                         }
+                        let empty_b: [content.QuarterBox; 0] = []
+                        let _ = marrow.WorldWrite.set_block_shape(pos.dim, pos.x, pos.y, pos.z, 0u8, empty_b, 0u64)
+                        let _ = marrow.WorldWrite.set_block_imitate(pos.dim, pos.x, pos.y, pos.z, 0u32, 0.0f32, 0u32)
                         marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, 0u32)
                     }
                     pipe_refresh_neighbors(st.cat, mut st.world, pos)
                     st.world.pipe_rev += 1u64
+                    hk_sync_all_pipe_shapes(mut st)
                     hk_mark_dirty(mut st)
                 }
             } else if pf < 6u8 {
@@ -1847,6 +2723,7 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
                 let nxt: u8 = if cur == PC_NONE { PC_IN } else if cur == PC_IN { PC_OUT } else if cur == PC_OUT { PC_IN_OUT } else if cur == PC_IN_OUT { PC_NONE } else { PC_NONE }
                 st.world.pipes[pi].slots[ps].conns[pf.to_u64()].mode = nxt
                 st.world.pipe_rev += 1u64
+                hk_sync_pipe_shape(st.cat, st.world.pipes[pi])
                 hk_mark_dirty(mut st)
             }
             marrow.Core.cancel_event()
@@ -1857,6 +2734,7 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
             if camo != 0u32 && !sneak {
                 st.world.pipes[pi].camo_state = camo
                 st.world.pipe_rev += 1u64
+                hk_sync_pipe_shape(st.cat, st.world.pipes[pi])
                 hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, "Applied pipe camouflage")
                 hk_mark_dirty(mut st)
                 marrow.Core.cancel_event()
@@ -1925,15 +2803,17 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         if is_wrench && sneak {
             // Atomic dismantle keeping MCP1 contents.
             let sn: StorageNode = st.world.storages[wi]
+            let famt: i64 = if sp.is_tank && sp.creative && sn.res_hash != 0u64 { BUCKET_MB } else { sn.amount }
+            let mid: u32 = if sp.is_tank {
+                comp_try_write_fluid(st.cat, 0u32, FluidItemData { fluid_hash: sn.res_hash, amount: famt, locked: sn.locked }, true)
+            } else {
+                comp_try_write_item_store(0u32, ItemStoreData { item_hash: sn.res_hash, meta_id: sn.meta_id, amount: sn.amount, locked: sn.locked }, true)
+            }
+            if mid == META_ID_INVALID { marrow.Core.cancel_event(); return }
             let last: u64 = st.world.storages.len() - 1u64
             if wi != last { st.world.storages[wi] = st.world.storages[last] }
             let _ = try { st.world.storages.pop()? } catch { NotFound { .. } => sn }
             marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, 0u32)
-            let mid: u32 = if sp.is_tank {
-                comp_write_fluid(st.cat, 0u32, FluidItemData { fluid_hash: sn.res_hash, amount: sn.amount, locked: sn.locked }, true)
-            } else {
-                comp_write_item_store(0u32, ItemStoreData { item_hash: sn.res_hash, meta_id: sn.meta_id, amount: sn.amount, locked: sn.locked }, true)
-            }
             hk_give_or_drop(mut st, pid, pos, MiStack.new(sp.hash, mid, 1u32))
             pb_unregister_pos(mut st.ports, pos)
             pipe_refresh_neighbors(st.cat, mut st.world, pos)
@@ -1953,34 +2833,41 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         if sp.is_tank && hs < 36u16 {
             let bfh: u64 = cat_bucket_to_fluid(st.cat, held.item_hash)
             if bfh != 0u64 {
-                if storage_insert(st.cat, mut st.world.storages[wi], bfh, 0u32, BUCKET_MB, 1u32, true) == BUCKET_MB {
-                    let _ = storage_insert(st.cat, mut st.world.storages[wi], bfh, 0u32, BUCKET_MB, 1u32, false)
-                    if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, 1u32)) }
-                    hk_mark_dirty(mut st)
-                    marrow.Core.cancel_event()
+                if held.count == 1u32 && storage_insert(st.cat, mut st.world.storages[wi], bfh, 0u32, BUCKET_MB, 1u32, true) == BUCKET_MB {
+                    if creative || hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, 1u32)) {
+                        let _ = storage_insert(st.cat, mut st.world.storages[wi], bfh, 0u32, BUCKET_MB, 1u32, false)
+                        hk_mark_dirty(mut st)
+                        marrow.Core.cancel_event()
+                    }
                 }
             } else if held.item_hash == st.cat.h_bucket {
                 let (fh, _m, g) = storage_extract(st.cat, mut st.world.storages[wi], 0u64, 0u32, BUCKET_MB, true)
                 let bkh: u64 = cat_fluid_to_bucket(st.cat, fh)
                 if g == BUCKET_MB && bkh != 0u64 {
-                    let _ = storage_extract(st.cat, mut st.world.storages[wi], fh, 0u32, BUCKET_MB, false)
-                    if !creative {
-                        let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, held.count - 1u32))
-                        hk_give_or_drop(mut st, pid, pos, MiStack.new(bkh, 0u32, 1u32))
+                    if creative || hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, held.count - 1u32)) {
+                        let _ = storage_extract(st.cat, mut st.world.storages[wi], fh, 0u32, BUCKET_MB, false)
+                        if !creative {
+                            hk_give_or_drop(mut st, pid, pos, MiStack.new(bkh, 0u32, 1u32))
+                        }
+                        hk_mark_dirty(mut st)
+                        marrow.Core.cancel_event()
                     }
-                    hk_mark_dirty(mut st)
-                    marrow.Core.cancel_event()
                 }
             }
             return
         }
         if !sp.is_tank && !held.is_empty() && hs < 36u16 && cat_find_pipe(st.cat, held.item_hash).is_none() && !sneak {
             let ms: u32 = hk_max_stack(st.cat, held.item_hash, held.meta_id)
-            let got: i64 = storage_insert(st.cat, mut st.world.storages[wi], held.item_hash, held.meta_id, held.count.to_i64(), ms, false)
-            if got > 0i64 {
-                if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - got.to_u32())) }
-                hk_mark_dirty(mut st)
-                marrow.Core.cancel_event()
+            let want: i64 = storage_insert(st.cat, mut st.world.storages[wi], held.item_hash, held.meta_id, held.count.to_i64(), ms, true)
+            if want > 0i64 {
+                if creative || hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - want.to_u32())) {
+                    let got: i64 = storage_insert(st.cat, mut st.world.storages[wi], held.item_hash, held.meta_id, want, ms, false)
+                    if !creative && got < want {
+                        hk_drop_at(mut st, pos, MiStack.new(held.item_hash, held.meta_id, (want - got).to_u32()))
+                    }
+                    hk_mark_dirty(mut st)
+                    marrow.Core.cancel_event()
+                }
             }
             return
         }
@@ -2008,6 +2895,7 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         // In-place Steel Upgrade (bronze -> steel, preserves inventory!).
         if held.item_hash == st.cat.h_steel_upgrade && hs < 36u16 {
             if cat_steel_upgrade_target(st.cat, di) is .Some(sdi) {
+                if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) { return }
                 let nfcap: i64 = st.cat.machines[sdi.to_u64()].fcap_mb
                 st.world.machines[mi].def_idx = sdi
                 st.world.machines[mi].synced_facing = 255u8
@@ -2016,7 +2904,6 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
                     st.world.machines[mi].fluids[fi].capacity = nfcap
                     fi += 1u64
                 }
-                if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
                 hk_sync_machine_state(st.cat, mut st.world.machines[mi])
                 let _ = marrow.WorldWrite.trigger_criterion(pid, st.cat.tr_steel_upgrade, 0u64, 0u32, "")
                 hk_mark_dirty(mut st)
@@ -2026,20 +2913,20 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         }
         // Gunpowder 2x overclock on steam crafters.
         if held.item_hash == st.cat.h_gunpowder && (kind == MK_STEAM_CRAFTER || kind == MK_MB_STEAM_CRAFTER) && hs < 36u16 {
+            if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) { return }
             st.world.machines[mi].oc_ticks += GUNPOWDER_OC_TICKS
-            if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
             hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, "Overclocked 2x (+120s)")
             hk_mark_dirty(mut st)
             marrow.Core.cancel_event()
             return
         }
         // Lubricant bucket -> +40 efficiency ticks.
-        if cat_bucket_to_fluid(st.cat, held.item_hash) == st.cat.h_lubricant && st.world.machines[mi].active_recipe >= 0i32 && hs < 36u16 {
+        if cat_bucket_to_fluid(st.cat, held.item_hash) == st.cat.h_lubricant && st.world.machines[mi].active_recipe != -1i32 && hs < 36u16 && held.count == 1u32 {
             let rem: i32 = st.world.machines[mi].max_eff_ticks - st.world.machines[mi].eff_ticks
             if rem > 0i32 {
+                if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, 1u32)) { return }
                 let add: i32 = std.num.min(rem, (BUCKET_MB / LUBRICANT_MB_PER_TICK).to_i32())
                 st.world.machines[mi].eff_ticks += add
-                if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(st.cat.h_bucket, 0u32, 1u32)) }
                 hk_mark_dirty(mut st)
                 marrow.Core.cancel_event()
                 return
@@ -2048,8 +2935,8 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
         // Direct RMB hull swap.
         let ht: u8 = cat_hull_tier(st.cat, held.item_hash)
         if ht > 0u8 && (fl & MF_HULL_SWAP) != 0u32 && st.world.machines[mi].hull_tier == TIER_LV && hs < 36u16 && !sneak {
+            if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) { return }
             st.world.machines[mi].hull_tier = ht
-            if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
             hk_sync_machine_state(st.cat, mut st.world.machines[mi])
             pipe_refresh_neighbors(st.cat, mut st.world, pos)
             hk_mark_dirty(mut st)
@@ -2062,8 +2949,8 @@ priv fn hk_on_block_interact(mut st: MiLiveState, ev: marrow.EventContext) needs
             if cur.is_empty() || (cur.item_hash == held.item_hash && cur.count < cat_max_stack(st.cat, held.item_hash)) {
                 let ms: u32 = cat_max_stack(st.cat, held.item_hash)
                 let take: u32 = std.num.min(held.count, ms - cur.count)
-                st.world.machines[mi].upgrade = MiStack.new(held.item_hash, 0u32, cur.count + take)
-                if !creative { let _ = hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - take)) }
+                if !creative && !hk_write_slot(mut st, pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - take)) { return }
+                st.world.machines[mi].upgrade = MiStack.new(held.item_hash, held.meta_id, cur.count + take)
                 hk_mark_dirty(mut st)
                 marrow.Core.cancel_event()
                 return
@@ -2089,6 +2976,12 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         hk_handle_stack_click(mut sl[0u64])
         return
     }
+    if (ev.flags & marrow.EV_FLAG_USE_FIRST) != 0u32 {
+        if ev.player_id != 0u32 && ev.face <= 5u8 && ev.item_hash == sl[0u64].cat.h_wrench {
+            hk_on_block_interact(mut sl[0u64], ev)
+        }
+        return
+    }
     if ev.player_id == 0u32 || !marrow.event_is_plain_item_use(ev) { return }
     let pid: u32 = ev.player_id
     let (alive, creative) = hk_alive_creative(pid)
@@ -2106,12 +2999,29 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         if cat_find_pipe(sl[0u64].cat, held.item_hash) is .Some(pt) {
             if sl[0u64].last_pipe_tick == sl[0u64].server_tick { marrow.Core.cancel_event(); return }
             let tgt: BlockCoord = if !sneak && world_find_pipe(sl[0u64].world, pos).is_some() { pos } else { coord_step(pos, ev.face) }
-            if hk_try_place_pipe(mut sl[0u64], tgt, pt.to_u8()) {
-                sl[0u64].last_pipe_tick = sl[0u64].server_tick
-                if !creative { let _ = hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
-                hk_mark_dirty(mut sl[0u64])
-                marrow.Core.cancel_event()
+            let can_add: bool = if world_find_pipe(sl[0u64].world, tgt) is .Some(tpi) {
+                pipe_find_slot(sl[0u64].world.pipes[tpi], pt.to_u8()).is_none() && pipe_count(sl[0u64].world.pipes[tpi]) < 3u32
+            } else {
+                let (ok_aw, _w) = hk_is_air_or_water(marrow.WorldRead.get_block(tgt.dim, tgt.x, tgt.y, tgt.z))
+                ok_aw
             }
+            if can_add {
+                if !creative && !hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) { return }
+                if hk_try_place_pipe(mut sl[0u64], tgt, pt.to_u8()) {
+                    sl[0u64].last_pipe_tick = sl[0u64].server_tick
+                    hk_mark_dirty(mut sl[0u64])
+                    marrow.Core.cancel_event()
+                } else if !creative {
+                    if !hk_write_slot(mut sl[0u64], pid, hs.to_u8(), held) {
+                        hk_drop_at(mut sl[0u64], pos, MiStack.new(held.item_hash, held.meta_id, 1u32))
+                    }
+                }
+            }
+            return
+        }
+        // Config card: sneak-RMB pipe saves pipe config (vanilla skips Block.use while sneaking with an item).
+        if held.item_hash == sl[0u64].cat.h_config_card && sneak && world_find_pipe(sl[0u64].world, pos).is_some() {
+            hk_on_block_interact(mut sl[0u64], ev)
             return
         }
         // Config card: sneak-RMB non-pipe block saves camouflage.
@@ -2125,18 +3035,20 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
             }
             return
         }
-        // Wax: wax vanilla copper blocks and grant `minecraft:husbandry/wax_on`.
+        // Wax: delegate to DataComponents.BLOCK_TRANSFORMER (minecraft:honeycomb) via super.useOn
+        // (covers all vanilla and modded/datapack waxables + particles/sound) and grant wax_on next tick on change.
         if held.item_hash == sl[0u64].cat.h_wax {
             let sid: u32 = marrow.WorldRead.get_block(pos.dim, pos.x, pos.y, pos.z)
-            let nm: str = hk_state_name(sid)
-            if nm.starts_with("minecraft:") && !nm.starts_with("minecraft:waxed_") && nm.contains("copper") {
-                let rest: str = nm[10u64..nm.len()].clone()
-                if marrow.WorldRead.block_state_id("minecraft:waxed_${rest}") is .Some(wsid) {
-                    marrow.WorldWrite.set_block(pos.dim, pos.x, pos.y, pos.z, wsid)
-                    if !creative { let _ = hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, held.meta_id, held.count - 1u32)) }
-                    let _ = marrow.WorldWrite.grant_advancement(pid, "minecraft:husbandry/wax_on", "")
-                    marrow.Core.cancel_event()
-                }
+            if sid != 0u32 && sl[0u64].pending_wax.len() < 64u64 {
+                sl[0u64].pending_wax.push(PendingWax { pid, pos, old_sid: sid })
+            }
+            return
+        }
+        // Diesel tools: block shovel/axe BLOCK_TRANSFORMER when empty of fuel (upstream DieselToolItem.useOn).
+        if held.item_hash == sl[0u64].cat.h_diesel_drill || held.item_hash == sl[0u64].cat.h_diesel_chainsaw {
+            let fd: FluidItemData = comp_read_fluid(sl[0u64].cat, held.meta_id)
+            if fd.amount <= 0i64 {
+                marrow.Core.cancel_event()
             }
             return
         }
@@ -2154,17 +3066,19 @@ pub fn on_item_action() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite
         hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, "Cleared config card")
         marrow.Core.cancel_event()
     } else if (held.item_hash == sl[0u64].cat.h_diesel_drill || held.item_hash == sl[0u64].cat.h_diesel_chainsaw) && !on_block && sneak {
-        let cur: bool = comp_read_u32(held.meta_id, sl[0u64].cat.c_silk_touch) != 0u32
-        let nm: u32 = comp_write_u32(held.meta_id, KEY_SILK_TOUCH, if cur { 0u32 } else { 1u32 })
-        let _ = hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, nm, 1u32))
-        hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, if !cur { "Switched to Silk Touch" } else { "Switched to Fortune III" })
+        let cur: bool = (comp_read_u32_opt(held.meta_id, sl[0u64].cat.c_silk_touch) ?? 1u32) != 0u32
+        let nm: u32 = comp_write_tool_silk_touch(held.meta_id, !cur, true)
+        if nm != META_ID_INVALID && hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, nm, 1u32)) {
+            hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, if !cur { "Switched to Silk Touch" } else { "Switched to Fortune III" })
+        }
         marrow.Core.cancel_event()
     } else if held.item_hash == sl[0u64].cat.h_steam_drill {
         if sneak && !on_block {
-            let cur: bool = comp_read_u32(held.meta_id, sl[0u64].cat.c_silk_touch) != 0u32
-            let nm: u32 = comp_write_u32(held.meta_id, KEY_SILK_TOUCH, if cur { 0u32 } else { 1u32 })
-            let _ = hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, nm, 1u32))
-            hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, if !cur { "Silk Touch: ON" } else { "Silk Touch: OFF" })
+            let cur: bool = (comp_read_u32_opt(held.meta_id, sl[0u64].cat.c_silk_touch) ?? 1u32) != 0u32
+            let nm: u32 = comp_write_tool_silk_touch(held.meta_id, !cur, false)
+            if nm != META_ID_INVALID && hk_write_slot(mut sl[0u64], pid, hs.to_u8(), MiStack.new(held.item_hash, nm, 1u32)) {
+                hk_msg(pid, marrow.MSG_KIND_ACTIONBAR, if !cur { "Silk Touch: ON" } else { "Silk Touch: OFF" })
+            }
             marrow.Core.cancel_event()
         } else if on_block {
             let adj: BlockCoord = coord_step(pos, ev.face)

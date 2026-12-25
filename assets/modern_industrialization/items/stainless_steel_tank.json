@@ -1,6 +1,21 @@
 {
   "model": {
-    "type": "minecraft:model",
-    "model": "modern_industrialization:item/stainless_steel_tank"
+    "type": "marrow:fluid_tank",
+    "base": "modern_industrialization:block/stainless_steel_tank",
+    "from": [
+      1.05,
+      1.05,
+      1.05
+    ],
+    "to": [
+      14.95,
+      14.95,
+      14.95
+    ],
+    "fluid_key": "modern_industrialization:fluid_hash",
+    "amount_key": "modern_industrialization:fluid_amount",
+    "capacity": 256000,
+    "gas_from_top": true,
+    "min_fill_px": 0.5
   }
 }

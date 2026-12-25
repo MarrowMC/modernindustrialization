@@ -6,7 +6,7 @@ Mod {
     version: "0.0.1"
     description: "Total-automation industrial tech mod from the Steam Age through Electric, Nuclear, and Quantum tiers: 108 machines and 21 multiblocks, 72 fluids, multi-pipe-in-one-block logistics, overclocking, and 2D nuclear reactor simulation. Unofficial Marrow port of AztechMC/Modern-Industrialization (2.5.14)."
     side: .Both
-    sdk: "^0.3.8"
+    sdk: "^0.3.9"
     mc: ["26.4.1"]
     license: "MIT AND CC0-1.0"
     icon: "assets/modern_industrialization/milogo.png"
@@ -28,7 +28,8 @@ Mod {
     ]
     namespaces: ["modern_industrialization"]
     has_config_screen: true
-    caps: [.Render, .Machine, .WorldRead, .WorldWrite, .Hud, .Input, .Assets, .Net, .Gen, .Save]
+    include_c_tags: true
+    caps: [.Render, .Machine, .WorldRead, .WorldWrite, .Hud, .Input, .InputWrite, .Assets, .Net, .Gen, .Save]
     hooks: [
         .Init,
         .Shutdown,
