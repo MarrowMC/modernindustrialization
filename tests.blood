@@ -474,6 +474,25 @@ test "simhost lifecycle, tank MCP1, steel upgrade, and save/load zero ghost scre
         on_block_interact()
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).item_hash == mc_hash("water_bucket")
 
+        // Verify .AnvilEval allows rename-only (empty right slot) and vetoes combining/enchanting on DynamicToolItems.
+        let rb0: [u8; 128] = [0u8; 128]
+        let drill_h: marrow.StackHandle = stack_to_handle(MiStack.new(mi_hash("diesel_mining_drill"), 0u32, 1u32))
+        let book_h: marrow.StackHandle = stack_to_handle(MiStack.new(mc_hash("enchanted_book"), 0u32, 1u32))
+        marrow.sim_clear_anvil_result(sim)
+        on_anvil_eval(marrow.AnvilEvalEvent { player_id: 1u32, dim: 0i32, left: drill_h, right: marrow.stack_handle_empty(), rename_len: 0u16, rename_bytes: rb0 })
+        assert marrow.sim_last_anvil_result(sim).is_none()
+        marrow.sim_clear_anvil_result(sim)
+        on_anvil_eval(marrow.AnvilEvalEvent { player_id: 1u32, dim: 0i32, left: drill_h, right: book_h, rename_len: 0u16, rename_bytes: rb0 })
+        let .Some(ar1) = marrow.sim_last_anvil_result(sim) else { assert false; return }
+        assert marrow.sim_anvil_result_is_veto(ar1)
+        marrow.sim_clear_anvil_result(sim)
+        on_anvil_eval(marrow.AnvilEvalEvent { player_id: 1u32, dim: 0i32, left: book_h, right: stack_to_handle(MiStack.new(mi_hash("steam_mining_drill"), 0u32, 1u32)), rename_len: 0u16, rename_bytes: rb0 })
+        let .Some(ar2) = marrow.sim_last_anvil_result(sim) else { assert false; return }
+        assert marrow.sim_anvil_result_is_veto(ar2)
+        marrow.sim_clear_anvil_result(sim)
+        on_anvil_eval(marrow.AnvilEvalEvent { player_id: 1u32, dim: 0i32, left: stack_to_handle(MiStack.new(mc_hash("iron_pickaxe"), 0u32, 1u32)), right: book_h, rename_len: 0u16, rename_bytes: rb0 })
+        assert marrow.sim_last_anvil_result(sim).is_none()
+
         // Verify non-op /mi machines dump_stats does not crash or mutate.
         on_shutdown()
     }
@@ -484,6 +503,8 @@ test "MPOI/MVPR industrialist, MBLX_DYNAMIC_SHAPE, and MITX_FLAG_NO_BREAK_RESET 
     let .Ok(v) = content.ContentPackView.open(raw.view_of()) else { assert false; return }
     assert v.poi_type_count() == 1u32
     assert v.villager_prof_count() == 1u32
+    let .Some(vp) = v.villager_prof_at(raw.view_of(), 0u32) else { assert false; return }
+    assert vp.hero_gift_len == 72u32 // "modern_industrialization:gameplay/hero_of_the_village/industrialist_gift"
     assert v.item_ext2_count() == 3u32
     let dyn_cnt: u32 = 0u32
     let bi: u32 = 0u32

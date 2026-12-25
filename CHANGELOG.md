@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-26 v0.0.2
+
+### Highlights
+
+- **Full anvil protection in Creative and Survival:** Powered drills and the Diesel Chainsaw now block enchanting and combining in both Survival and Creative modes, including modded enchantments, while still allowing rename-only when the second anvil slot is empty.
+- **Industrialist Hero of the Village gifts:** Adult Industrialist villagers now throw gifts from the bundled `industrialist_gift` loot table (Steel Upgrade, Piston, Robot Arm, Basic Machine Hull, Bronze Drill, or Steel Drill) instead of the default unemployed gift table.
+
+### Tools and Villagers
+
+#### Improvements
+
+- Added server-side `.AnvilEval` veto/clear handling for `steam_mining_drill`, `diesel_mining_drill`, and `diesel_chainsaw` whenever either anvil input holds a dynamic tool and the other slot is non-empty (closes `MarrowMC/marrow#901` via `MarrowMC/marrow#917`).
+- Wired `MVPR` v2 `set_villager_hero_gift` on `modern_industrialization:industrialist` to `modern_industrialization:gameplay/hero_of_the_village/industrialist_gift` (closes `MarrowMC/marrow#902` via `MarrowMC/marrow#909`).
+
 ## 2026-12-26 v0.0.1
 
 ### Highlights

@@ -3,7 +3,7 @@
 Mod {
     id: "modernindustrialization"
     name: "Modern Industrialization (Unofficial Marrow Port)"
-    version: "0.0.1"
+    version: "0.0.2"
     description: "Total-automation industrial tech mod from the Steam Age through Electric, Nuclear, and Quantum tiers: 108 machines and 21 multiblocks, 72 fluids, multi-pipe-in-one-block logistics, overclocking, and 2D nuclear reactor simulation. Unofficial Marrow port of AztechMC/Modern-Industrialization (2.5.14)."
     side: .Both
     sdk: "^0.3.9"
@@ -57,6 +57,7 @@ Mod {
         .CommandExec,
         .ScreenLifecycle,
         .PortIo,
+        .AnvilEval,
     ]
     commands: [
         Command {
