@@ -1,7 +1,7 @@
 # Modern Industrialization Parity Manifest (`PARITY.md`)
 
 - **Upstream:** `AztechMC/Modern-Industrialization` tag `2.5.14` (`8f085cc9cef82169047c06f5d67c17af0fb42d76`, `MIT AND CC0-1.0`)
-- **Port:** `MarrowMC/modernindustrialization` (unofficial standalone Marrow port, Minecraft `26.4.1`, Blood `0.0.22`, resource namespace `modern_industrialization`)
+- **Port:** `MarrowMC/modernindustrialization` (unofficial standalone Marrow port, Minecraft `26.4.1`, Blood `0.0.23`, resource namespace `modern_industrialization`)
 - **Status:** `SHIPPED` (`v0.0.2`, `32/32` applicable subsystems `done`, `0` open core follow-ups, `1` optional third-party compat row `n/a`)
 - **Verified runtime:** `marrow 0.3.10` (`snap-ea87bda8`, `SDK_SCHEMA_HASH = 0xAB1CF759741AB108`, `sdk: "^0.3.9"`, `include_c_tags: true`)
 
