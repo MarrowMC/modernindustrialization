@@ -14,13 +14,26 @@ pub struct MiPortEp {
     pub domain: u64
 }
 
+@budget(max_heap_allocs: 0)
+priv fn pb_mul_sat(a: i64, b: i64) -> i64 {
+    if a <= 0i64 || b <= 0i64 { return 0i64 }
+    if a > std.i64.MAX / b { std.i64.MAX } else { a * b }
+}
+
+/// Converts internal millibuckets (mB) to canonical `PORT_DOMAIN_FLUID` units (`81`/mB), saturating on overflow.
+@budget(max_heap_allocs: 0)
+priv fn pb_mb_to_units(mb: i64) -> i64 {
+    pb_mul_sat(mb, resource.FLUID_UNITS_PER_MB)
+}
+
 priv fn pb_reg(mut eps: Vec<MiPortEp>, pos: BlockCoord, domain: u64, access: u8) needs { marrow.WorldWrite } {
     let i: u64 = 0u64
     while i < eps.len() {
         if eps[i].pos == pos && eps[i].domain == domain { return }
         i += 1u64
     }
-    if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, access, MI_I32_MAX) {
+    let reg_cap: i64 = if domain == marrow.PORT_DOMAIN_FLUID { pb_mb_to_units(MI_I32_MAX) } else { MI_I32_MAX }
+    if marrow.WorldWrite.port_register(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, access, reg_cap) {
         let _ = marrow.WorldWrite.port_set_flags(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, domain, marrow.PORT_FLAG_DYNAMIC)
         eps.push(MiPortEp { pos, domain })
     }
@@ -181,7 +194,7 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
                 while i < w.machines[mi].fluids.len() && page.len() < want {
                     let fl: CfgFluidSlot = w.machines[mi].fluids[i]
                     page.push(marrow.PortSlotView {
-                        resource_hash: fl.fluid_hash, amount: fl.amount, capacity: fl.capacity, meta_id: 0u32,
+                        resource_hash: fl.fluid_hash, amount: pb_mb_to_units(fl.amount), capacity: pb_mb_to_units(fl.capacity), meta_id: 0u32,
                         flags: marrow.PORT_FLAG_DYNAMIC | (if fl.locked { marrow.PORT_FLAG_FILTERED } else { 0u32 }),
                     })
                     i += 1u64
@@ -194,8 +207,8 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
                         let st: StorageNode = w.storages[si]
                         page.push(marrow.PortSlotView {
                             resource_hash: st.res_hash,
-                            amount: if sp.creative && st.res_hash != 0u64 { MI_I32_MAX } else { std.num.min(st.amount, MI_I32_MAX) },
-                            capacity: std.num.min(sp.cap, MI_I32_MAX),
+                            amount: pb_mb_to_units(if sp.creative && st.res_hash != 0u64 { MI_I32_MAX } else { st.amount }),
+                            capacity: pb_mb_to_units(if sp.creative { MI_I32_MAX } else { sp.cap }),
                             meta_id: 0u32,
                             flags: marrow.PORT_FLAG_DYNAMIC,
                         })
@@ -205,29 +218,48 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
             let _ = marrow.port_io_reply_slots(total, page.view_of())
             return false
         }
+        let u: i64 = resource.FLUID_UNITS_PER_MB
+        let req_mb: i64 = if req.amount >= u { req.amount / u } else { 0i64 }
         if req.op == marrow.PORT_IO_OP_INSERT {
-            let moved: i64 = world_insert_fluid_at(cat, mut w, pos, req.resource_hash, req.amount, req.simulate)
-            let _ = marrow.port_io_reply_amount(moved)
-            return !req.simulate && moved > 0i64
+            let moved_mb: i64 = if req_mb > 0i64 { world_insert_fluid_at(cat, mut w, pos, req.resource_hash, req_mb, req.simulate) } else { 0i64 }
+            let _ = marrow.port_io_reply_amount(pb_mb_to_units(moved_mb))
+            return !req.simulate && moved_mb > 0i64
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
-            let (_h, moved) = world_extract_fluid_at(cat, mut w, pos, req.resource_hash, req.amount, req.simulate)
-            let _ = marrow.port_io_reply_amount(moved)
-            return !req.simulate && moved > 0i64
+            let (_h, moved_mb) = if req_mb > 0i64 { world_extract_fluid_at(cat, mut w, pos, req.resource_hash, req_mb, req.simulate) } else { (0u64, 0i64) }
+            let _ = marrow.port_io_reply_amount(pb_mb_to_units(moved_mb))
+            return !req.simulate && moved_mb > 0i64
         }
     } else if req.domain == marrow.PORT_DOMAIN_ENERGY {
         let ratio: i64 = std.num.clamp(cfg.fe_per_eu, 1i32, 1000i32).to_i64()
+        let eh: u64 = marrow.channel_hash("marrow:energy")
         if req.op == marrow.PORT_IO_OP_QUERY {
             let page: Vec<marrow.PortSlotView> = Vec.new<marrow.PortSlotView>()
             if world_find_machine(w, pos) is .Some(mi) {
                 let cap: i64 = mach_eu_cap(cat, w.machines[mi])
-                page.push(marrow.PortSlotView {
-                    resource_hash: 0u64,
-                    amount: std.num.min(w.machines[mi].eu, MI_I32_MAX / ratio) * ratio,
-                    capacity: std.num.min(cap, MI_I32_MAX / ratio) * ratio,
-                    meta_id: 0u32,
-                    flags: marrow.PORT_FLAG_DYNAMIC,
-                })
+                if req.slot_start == 0u32 && req.amount > 0i64 {
+                    page.push(marrow.PortSlotView {
+                        resource_hash: eh,
+                        amount: pb_mul_sat(w.machines[mi].eu, ratio),
+                        capacity: pb_mul_sat(cap, ratio),
+                        meta_id: 0u32,
+                        flags: marrow.PORT_FLAG_DYNAMIC,
+                    })
+                }
+                let _ = marrow.port_io_reply_slots(1u32, page.view_of())
+                return false
+            }
+            if world_find_special(w, pos) is .Some(spi) {
+                let is_csu: bool = w.specials[spi].kind == 1u8
+                if req.slot_start == 0u32 && req.amount > 0i64 {
+                    page.push(marrow.PortSlotView {
+                        resource_hash: eh,
+                        amount: if is_csu { MI_I32_MAX } else { 0i64 },
+                        capacity: MI_I32_MAX,
+                        meta_id: 0u32,
+                        flags: marrow.PORT_FLAG_DYNAMIC,
+                    })
+                }
                 let _ = marrow.port_io_reply_slots(1u32, page.view_of())
                 return false
             }
@@ -235,6 +267,12 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
             return false
         }
         if req.op == marrow.PORT_IO_OP_INSERT {
+            // trash_can voids FE directly without converting it into usable MI EU.
+            if world_find_special(w, pos) is .Some(spi) {
+                let voided: i64 = if w.specials[spi].kind == 0u8 && req.amount > 0i64 { req.amount } else { 0i64 }
+                let _ = marrow.port_io_reply_amount(voided)
+                return false
+            }
             if !cfg.bidirectional_energy || req.amount < ratio {
                 let _ = marrow.port_io_reply_amount(0i64)
                 return false
@@ -244,7 +282,7 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
                 let t: u8 = w.machines[mi].hull_tier
                 world_insert_eu_at(cat, mut w, pos, req.face, t, eu_in, req.simulate)
             } else { 0i64 }
-            let _ = marrow.port_io_reply_amount(moved_eu * ratio)
+            let _ = marrow.port_io_reply_amount(pb_mul_sat(moved_eu, ratio))
             return !req.simulate && moved_eu > 0i64
         }
         if req.op == marrow.PORT_IO_OP_EXTRACT {
@@ -259,7 +297,7 @@ pub fn pb_handle_io(req: marrow.PortIoRequest, cat: MiCatalog, cfg: MiConfig, mu
             } else if world_find_special(w, pos) is .Some(spi) {
                 if w.specials[spi].kind == 1u8 { eu_want } else { 0i64 }
             } else { 0i64 }
-            let _ = marrow.port_io_reply_amount(moved_eu * ratio)
+            let _ = marrow.port_io_reply_amount(pb_mul_sat(moved_eu, ratio))
             return !req.simulate && moved_eu > 0i64
         }
     }
@@ -308,11 +346,233 @@ pub fn pb_ext_insert_item(pos: BlockCoord, face: u8, ih: u64, meta: u32, amt: u3
     amt - rem
 }
 
-/// Inserts fluid into an external `PortBus` endpoint (e.g. `functionalstorage` Fluid Drawer).
-pub fn pb_ext_insert_fluid(pos: BlockCoord, fh: u64, amt: i64) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
-    if fh == 0u64 || amt <= 0i64 { return 0i64 }
-    let g: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, 0u32, amt, false)
-    if g > 0i64 { g } else { 0i64 }
+/// Inserts up to `amt_mb` mB of fluid into an external `PortBus` endpoint (trying `face` then
+/// `FACE_NONE`), converting by `81` units/mB and conserving fractional `< 81` droplets.
+pub fn pb_ext_insert_fluid(pos: BlockCoord, face: u8, fh: u64, amt_mb: i64) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if fh == 0u64 || amt_mb <= 0i64 { return 0i64 }
+    let u: i64 = resource.FLUID_UNITS_PER_MB
+    let cap_mb: i64 = std.num.min(amt_mb, std.i64.MAX / u)
+    let want_u: i64 = cap_mb * u
+    let use_face: u8 = face
+    let sim_u: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+    if sim_u < u && face != mesh.FACE_NONE {
+        use_face = mesh.FACE_NONE
+        sim_u = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+    }
+    let fit_mb: i64 = std.num.min(if sim_u >= u { sim_u / u } else { 0i64 }, cap_mb)
+    if fit_mb <= 0i64 { return 0i64 }
+    let g: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, fit_mb * u, false)
+    if g >= u { std.num.min(g / u, fit_mb) } else { 0i64 }
+}
+
+/// Extracts up to `max_mb` mB of fluid from an external `PortBus` endpoint (trying `face` then
+/// `FACE_NONE`), converting by `81` units/mB and conserving fractional `< 81` droplets.
+pub fn pb_ext_extract_fluid(pos: BlockCoord, face: u8, want_fh: u64, max_mb: i64) -> (u64, i64) needs { marrow.WorldRead, marrow.WorldWrite } {
+    if max_mb <= 0i64 { return (0u64, 0i64) }
+    let u: i64 = resource.FLUID_UNITS_PER_MB
+    let fh: u64 = want_fh
+    if fh == 0u64 {
+        let buf: [marrow.PortSlotView; 8] = [marrow.port_slot_view_empty(); 8]
+        let n: u32 = marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, 0u32, mut buf)
+        if n == 0u32 && face != mesh.FACE_NONE {
+            n = marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, 0u32, mut buf)
+        }
+        let lim: u64 = std.num.min(n.to_u64(), 8u64)
+        let i: u64 = 0u64
+        while i < lim {
+            if buf[i].resource_hash != 0u64 && buf[i].amount >= u { fh = buf[i].resource_hash; break }
+            i += 1u64
+        }
+    }
+    if fh == 0u64 { return (0u64, 0i64) }
+    let cap_mb: i64 = std.num.min(max_mb, std.i64.MAX / u)
+    let want_u: i64 = cap_mb * u
+    let use_face: u8 = face
+    let sim_u: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+    if sim_u < u && face != mesh.FACE_NONE {
+        use_face = mesh.FACE_NONE
+        sim_u = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, fh, 0u32, want_u, true)
+    }
+    let fit_mb: i64 = std.num.min(if sim_u >= u { sim_u / u } else { 0i64 }, cap_mb)
+    if fit_mb <= 0i64 { return (0u64, 0i64) }
+    let g: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_FLUID, fh, 0u32, fit_mb * u, false)
+    let got_mb: i64 = if g >= u { std.num.min(g / u, fit_mb) } else { 0i64 }
+    if got_mb > 0i64 { (fh, got_mb) } else { (0u64, 0i64) }
+}
+
+priv fn pb_ext_energy_hash(pos: BlockCoord, face: u8) -> u64 needs { marrow.WorldRead } {
+    let buf: [marrow.PortSlotView; 4] = [marrow.port_slot_view_empty(); 4]
+    let n: u32 = marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_ENERGY, 0u32, mut buf)
+    if n == 0u32 && face != mesh.FACE_NONE {
+        n = marrow.WorldRead.port_slots_query(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 0u32, mut buf)
+    }
+    let lim: u64 = std.num.min(n.to_u64(), 4u64)
+    let i: u64 = 0u64
+    while i < lim {
+        if buf[i].resource_hash != 0u64 && (buf[i].amount > 0i64 || (buf[i].flags & marrow.PORT_FLAG_FILTERED) != 0u32) {
+            return buf[i].resource_hash
+        }
+        i += 1u64
+    }
+    marrow.channel_hash("marrow:energy")
+}
+
+priv fn pb_ext_insert_energy_eu(pos: BlockCoord, face: u8, eu_amt: i64, ratio: i64) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if eu_amt <= 0i64 || ratio <= 0i64 { return 0i64 }
+    let cap_eu: i64 = std.num.min(eu_amt, std.i64.MAX / ratio)
+    let want_fe: i64 = cap_eu * ratio
+    let eh: u64 = pb_ext_energy_hash(pos, face)
+    let use_face: u8 = face
+    let sim_fe: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, want_fe, true)
+    if sim_fe < ratio && face != mesh.FACE_NONE {
+        use_face = mesh.FACE_NONE
+        sim_fe = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, want_fe, true)
+    }
+    let fit_eu: i64 = std.num.min(if sim_fe >= ratio { sim_fe / ratio } else { 0i64 }, cap_eu)
+    if fit_eu <= 0i64 { return 0i64 }
+    let g: i64 = marrow.WorldWrite.port_insert(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, fit_eu * ratio, false)
+    if g >= ratio { std.num.min(g / ratio, fit_eu) } else { 0i64 }
+}
+
+priv fn pb_ext_extract_energy_eu(pos: BlockCoord, face: u8, max_eu: i64, ratio: i64) -> i64 needs { marrow.WorldRead, marrow.WorldWrite } {
+    if max_eu <= 0i64 || ratio <= 0i64 { return 0i64 }
+    let cap_eu: i64 = std.num.min(max_eu, std.i64.MAX / ratio)
+    let want_fe: i64 = cap_eu * ratio
+    let eh: u64 = pb_ext_energy_hash(pos, face)
+    let use_face: u8 = face
+    let sim_fe: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, face, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, want_fe, true)
+    if sim_fe < ratio && face != mesh.FACE_NONE {
+        use_face = mesh.FACE_NONE
+        sim_fe = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, want_fe, true)
+    }
+    let fit_eu: i64 = std.num.min(if sim_fe >= ratio { sim_fe / ratio } else { 0i64 }, cap_eu)
+    if fit_eu <= 0i64 { return 0i64 }
+    let g: i64 = marrow.WorldWrite.port_extract(pos.dim, pos.x, pos.y, pos.z, use_face, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, fit_eu * ratio, false)
+    if g >= ratio { std.num.min(g / ratio, fit_eu) } else { 0i64 }
+}
+
+priv fn pb_bridge_fluid_net(mut w: MiWorld, sc: PipeScratch) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let n: u64 = sc.queue.len()
+    if n == 0u64 { return }
+    let net_cap: i64 = n.to_i64() * FLUID_PIPE_NODE_CAP
+    let net_amt: i64 = 0i64
+    let net_fh: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        let sl: PipeSlot = w.pipes[pi.to_u64()].slots[s.to_u64()]
+        if sl.fluid_amt > 0i64 && sl.fluid_hash != 0u64 {
+            if net_fh == 0u64 { net_fh = sl.fluid_hash }
+            if sl.fluid_hash == net_fh { net_amt += sl.fluid_amt }
+        }
+        i += 1u64
+    }
+    let changed: bool = false
+    let ext_rem: i64 = net_cap - net_amt
+    i = 0u64
+    while i < sc.srcs.len() && ext_rem > 0i64 {
+        let ep: PipeEp = sc.srcs[i]
+        let ef: u8 = dir_opp(ep.face)
+        if pb_has_external(w, ep.target, ef, marrow.PORT_DOMAIN_FLUID) {
+            let (fh, got) = pb_ext_extract_fluid(ep.target, ef, net_fh, ext_rem)
+            if got > 0i64 {
+                if net_fh == 0u64 { net_fh = fh }
+                net_amt += got
+                ext_rem -= got
+                changed = true
+            }
+        }
+        i += 1u64
+    }
+    if net_fh != 0u64 && net_amt > 0i64 {
+        i = 0u64
+        while i < sc.dsts.len() && net_amt > 0i64 {
+            let ep: PipeEp = sc.dsts[i]
+            let ef: u8 = dir_opp(ep.face)
+            if pb_has_external(w, ep.target, ef, marrow.PORT_DOMAIN_FLUID) {
+                let put: i64 = pb_ext_insert_fluid(ep.target, ef, net_fh, net_amt)
+                if put > 0i64 {
+                    net_amt -= put
+                    changed = true
+                }
+            }
+            i += 1u64
+        }
+    }
+    if changed {
+        let rem_nodes: i64 = n.to_i64()
+        i = 0u64
+        while i < n {
+            let (pi, s) = sc.queue[i]
+            let give: i64 = net_amt / rem_nodes
+            w.pipes[pi.to_u64()].slots[s.to_u64()].fluid_amt = give
+            w.pipes[pi.to_u64()].slots[s.to_u64()].fluid_hash = if give > 0i64 { net_fh } else { 0u64 }
+            net_amt -= give
+            rem_nodes -= 1i64
+            i += 1u64
+        }
+    }
+}
+
+priv fn pb_bridge_cable_net(cfg: MiConfig, mut w: MiWorld, sc: PipeScratch, tier: u8) needs { marrow.WorldRead, marrow.WorldWrite } {
+    let n: u64 = sc.queue.len()
+    if n == 0u64 { return }
+    let ratio: i64 = std.num.clamp(cfg.fe_per_eu, 1i32, 1000i32).to_i64()
+    let max_tr: i64 = tier_max_transfer(tier)
+    let net_cap: i64 = pb_mul_sat(n.to_i64(), max_tr)
+    let net_eu: i64 = 0i64
+    let i: u64 = 0u64
+    while i < n {
+        let (pi, s) = sc.queue[i]
+        net_eu += w.pipes[pi.to_u64()].slots[s.to_u64()].eu
+        i += 1u64
+    }
+    let changed: bool = false
+    if cfg.bidirectional_energy {
+        let room: i64 = if net_cap > net_eu { net_cap - net_eu } else { 0i64 }
+        let ext_rem: i64 = std.num.min(max_tr, room)
+        i = 0u64
+        while i < sc.srcs.len() && ext_rem > 0i64 {
+            let ep: PipeEp = sc.srcs[i]
+            let ef: u8 = dir_opp(ep.face)
+            if pb_has_external(w, ep.target, ef, marrow.PORT_DOMAIN_ENERGY) {
+                let got: i64 = pb_ext_extract_energy_eu(ep.target, ef, ext_rem, ratio)
+                if got > 0i64 {
+                    net_eu += got
+                    ext_rem -= got
+                    changed = true
+                }
+            }
+            i += 1u64
+        }
+    }
+    let ins_rem: i64 = std.num.min(max_tr, net_eu)
+    i = 0u64
+    while i < sc.dsts.len() && ins_rem > 0i64 {
+        let ep: PipeEp = sc.dsts[i]
+        let ef: u8 = dir_opp(ep.face)
+        if pb_has_external(w, ep.target, ef, marrow.PORT_DOMAIN_ENERGY) {
+            let put: i64 = pb_ext_insert_energy_eu(ep.target, ef, ins_rem, ratio)
+            if put > 0i64 {
+                net_eu -= put
+                ins_rem -= put
+                changed = true
+            }
+        }
+        i += 1u64
+    }
+    if changed {
+        let rem_nodes: i64 = n.to_i64()
+        i = 0u64
+        while i < n {
+            let (pi, s) = sc.queue[i]
+            let give: i64 = net_eu / rem_nodes
+            w.pipes[pi.to_u64()].slots[s.to_u64()].eu = give
+            net_eu -= give
+            rem_nodes -= 1i64
+            i += 1u64
+        }
+    }
 }
 
 /// Connects pipes in `w` to adjacent external `PortBus` endpoints and vanilla containers,
@@ -374,7 +634,7 @@ pub fn pb_tick_external(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: P
                     if w.machines[i].fluids[s].can_extract && w.machines[i].fluids[s].amount > 0i64 {
                         let fh: u64 = w.machines[i].fluids[s].fluid_hash
                         let fa: i64 = w.machines[i].fluids[s].amount
-                        let mv: i64 = pb_ext_insert_fluid(nb, fh, fa)
+                        let mv: i64 = pb_ext_insert_fluid(nb, dir_opp(od), fh, fa)
                         if mv > 0i64 { let _ = slot_extract_fluid(mut w.machines[i].fluids[s], fh, mv, false) }
                     }
                     s += 1u64
@@ -384,8 +644,9 @@ pub fn pb_tick_external(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: P
         i += 1u64
     }
 
-    // 3. Item pipes pushing from MI sources into external PortBus endpoints (every 60 ticks).
-    if !w.pipes.is_empty() && (tick % ITEM_PIPE_TICK_RATE) == 0u64 {
+    // 3. Bridge pipe networks with external PortBus endpoints (fluid/cable every tick, items every 60 ticks).
+    if !w.pipes.is_empty() {
+        let do_items: bool = (tick % ITEM_PIPE_TICK_RATE) == 0u64
         pipe_scratch_prepare(mut sc, w.pipes.len())
         let stmp: u32 = sc.stamp
         let pi: u64 = 0u64
@@ -393,7 +654,18 @@ pub fn pb_tick_external(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: P
             let s: u64 = 0u64
             while s < 3u64 {
                 let pt: u8 = w.pipes[pi].slots[s].pipe_type
-                if pt != PIPE_NONE && sc.visited[pi * 3u64 + s] != stmp && cat.pipes[pt.to_u64()].kind == PK_ITEM {
+                if pt != PIPE_NONE && sc.visited[pi * 3u64 + s] != stmp && pt.to_u64() < cat.pipes.len() {
+                    let pk: u8 = cat.pipes[pt.to_u64()].kind
+                    if pk == PK_FLUID {
+                        pipe_bfs(w, pi, s, mut sc)
+                        sort_eps_desc(mut sc.srcs)
+                        sort_eps_desc(mut sc.dsts)
+                        pb_bridge_fluid_net(mut w, sc)
+                    } else if pk == PK_CABLE {
+                        let tier: u8 = cat.pipes[pt.to_u64()].tier
+                        pipe_bfs(w, pi, s, mut sc)
+                        pb_bridge_cable_net(cfg, mut w, sc, tier)
+                    } else if pk == PK_ITEM && do_items {
                     pipe_bfs(w, pi, s, mut sc)
                     let si: u64 = 0u64
                     while si < sc.srcs.len() {
@@ -420,6 +692,9 @@ pub fn pb_tick_external(cat: MiCatalog, cfg: MiConfig, mut w: MiWorld, mut sc: P
                             }
                         }
                         si += 1u64
+                    }
+                    } else {
+                        sc.visited[pi * 3u64 + s] = stmp
                     }
                 }
                 s += 1u64

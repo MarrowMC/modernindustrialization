@@ -620,3 +620,153 @@ test "DynRecipe, MISV v2 pending_drops, jetpack_step_vel, and mi_tool_break_mult
     assert w2.machines[0u64].items[1u64].stack.item_hash == mc_hash("stone_slab")
     assert w2.machines[0u64].items[1u64].stack.count >= 2u32
 }
+
+priv fn mi_t_pio_req(op: u8, pos: BlockCoord, domain: u64, rh: u64, amt: i64, sim: bool) -> marrow.PortIoRequest {
+    let r: marrow.PortIoRequest = marrow.port_io_request_empty()
+    r.op = op
+    r.face = mesh.FACE_NONE
+    r.query_face = mesh.FACE_NONE
+    r.simulate = sim
+    r.dim = pos.dim; r.x = pos.x; r.y = pos.y; r.z = pos.z
+    r.domain = domain
+    r.resource_hash = rh
+    r.slot_start = if op == marrow.PORT_IO_OP_QUERY { 0u32 } else { marrow.PORT_IO_SLOT_ANY }
+    r.amount = amt
+    r
+}
+
+test "issue_6_portbus_fluid_energy_specials_and_pipes" {
+    let u: i64 = resource.FLUID_UNITS_PER_MB
+    assert u == 81i64
+    assert pb_mb_to_units(1000i64) == 81_000i64
+    assert pb_mb_to_units(std.i64.MAX) == std.i64.MAX
+    let eh: u64 = marrow.channel_hash("marrow:energy")
+
+    let cat: MiCatalog = build_catalog()
+    let cfg: MiConfig = MiConfig.defaults()
+    let w: MiWorld = MiWorld.new()
+    let p_tank: BlockCoord = BlockCoord.new(0i32, 0i32, 64i32, 0i32)
+    let p_mach: BlockCoord = BlockCoord.new(0i32, 2i32, 64i32, 0i32)
+    let p_trash: BlockCoord = BlockCoord.new(0i32, 4i32, 64i32, 0i32)
+    let p_csu: BlockCoord = BlockCoord.new(0i32, 6i32, 64i32, 0i32)
+
+    w.storages.push(StorageNode { pos: p_tank, spec_idx: 1u8, res_hash: cat.h_steam, meta_id: 0u32, amount: 1000i64, locked: false, last_comp: 255u8, cd_ticks: 0u8 })
+    let tank_cap_mb: i64 = cat.storages[1u64].cap
+    let di: u32 = cat_find_machine(cat, mi_hash("electric_macerator")) ?? 0u32
+    let m: MachineNode = machine_node_new(cat, p_mach, di, DIR_EAST, 1u32)
+    m.eu = 100i64
+    w.machines.push(move m)
+    w.specials.push(SpecialNode { pos: p_trash, kind: 0u8 })
+    w.specials.push(SpecialNode { pos: p_csu, kind: 1u8 })
+
+    let sim = marrow.sim_new()
+    defer std.sync.Shared.release_mutex<marrow.SimState>(move sim)
+
+    // 1. Fluid QUERY / INSERT / EXTRACT in 81 units/mB with < 81 remainder conservation.
+    let fq: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_QUERY, p_tank, marrow.PORT_DOMAIN_FLUID, 0u64, 4i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(fq))
+    provide { marrow.SimHost(sim) } { assert !pb_handle_io(fq, cat, cfg, mut w) }
+    let .Some(fqr) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert fqr.slots.len() == 1u64 && fqr.slots[0u64].amount == 81_000i64 && fqr.slots[0u64].capacity == pb_mb_to_units(tank_cap_mb)
+
+    let fi80: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_INSERT, p_tank, marrow.PORT_DOMAIN_FLUID, cat.h_steam, 80i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(fi80))
+    provide { marrow.SimHost(sim) } { assert !pb_handle_io(fi80, cat, cfg, mut w) }
+    let .Some(fi80r) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert fi80r.amount_or_total == 0i64 && w.storages[0u64].amount == 1000i64
+
+    let fi200: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_INSERT, p_tank, marrow.PORT_DOMAIN_FLUID, cat.h_steam, 200i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(fi200))
+    provide { marrow.SimHost(sim) } { assert pb_handle_io(fi200, cat, cfg, mut w) }
+    let .Some(fi200r) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert fi200r.amount_or_total == 162i64 && w.storages[0u64].amount == 1002i64
+
+    let fe200: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_tank, marrow.PORT_DOMAIN_FLUID, cat.h_steam, 200i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(fe200))
+    provide { marrow.SimHost(sim) } { assert pb_handle_io(fe200, cat, cfg, mut w) }
+    let .Some(fe200r) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert fe200r.amount_or_total == 162i64 && w.storages[0u64].amount == 1000i64
+
+    // 2. Energy QUERY returns canonical marrow:energy hash on machine, trash_can, and creative_storage_unit.
+    for ep in [p_mach, p_trash, p_csu] {
+        let eq: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_QUERY, ep, marrow.PORT_DOMAIN_ENERGY, 0u64, 4i64, false)
+        marrow.sim_set_port_io_request(sim, .Some(eq))
+        provide { marrow.SimHost(sim) } { assert !pb_handle_io(eq, cat, cfg, mut w) }
+        let .Some(eqr) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+        assert eqr.amount_or_total == 1i64 && eqr.slots.len() == 1u64
+        assert eqr.slots[0u64].resource_hash == eh
+        if ep == p_trash { assert eqr.slots[0u64].amount == 0i64 && eqr.slots[0u64].capacity == MI_I32_MAX }
+        if ep == p_csu { assert eqr.slots[0u64].amount == MI_I32_MAX && eqr.slots[0u64].capacity == MI_I32_MAX }
+    }
+    // trash_can voids inserted FE even when bidirectional_energy is false; creative_storage_unit extracts FE.
+    let ti: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_INSERT, p_trash, marrow.PORT_DOMAIN_ENERGY, eh, 500i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(ti))
+    provide { marrow.SimHost(sim) } { let _ = pb_handle_io(ti, cat, cfg, mut w) }
+    let .Some(tir) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert tir.amount_or_total == 500i64
+
+    let ce: marrow.PortIoRequest = mi_t_pio_req(marrow.PORT_IO_OP_EXTRACT, p_csu, marrow.PORT_DOMAIN_ENERGY, eh, 250i64, false)
+    marrow.sim_set_port_io_request(sim, .Some(ce))
+    provide { marrow.SimHost(sim) } { let _ = pb_handle_io(ce, cat, cfg, mut w) }
+    let .Some(cer) = marrow.sim_take_port_io_reply(sim) else { assert false; return }
+    assert cer.amount_or_total == 250i64
+
+    // 3. pb_ext_insert_fluid tries adjacent face before FACE_NONE and conserves < 81 droplets.
+    let p_faced: BlockCoord = BlockCoord.new(0i32, 10i32, 64i32, 0i32)
+    provide { marrow.SimHost(sim) } {
+        assert marrow.WorldWrite.port_register(0i32, 10i32, 64i32, 0i32, DIR_WEST, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 200i64)
+        assert pb_ext_insert_fluid(p_faced, DIR_WEST, cat.h_steam, 10i64) == 2i64
+        let pg: [marrow.PortSlotView; 1] = [marrow.port_slot_view_empty()]
+        assert marrow.WorldRead.port_slots_query(0i32, 10i32, 64i32, 0i32, DIR_WEST, marrow.PORT_DOMAIN_FLUID, 0u32, mut pg) == 1u32
+        assert pg[0u64].amount == 162i64
+    }
+
+    // 4. pb_tick_external bridges PK_FLUID (pull & push, 81/mB) and PK_CABLE (push EU->FE & gated pull FE->EU).
+    let p_fluid: u8 = (cat_find_pipe(cat, mi_hash("fluid_pipe")) ?? 0u32).to_u8()
+    let p_cable: u8 = (cat_find_pipe(cat, mi_hash("copper_cable")) ?? 0u32).to_u8()
+    let pn: PipeBlockNode = PipeBlockNode.new(BlockCoord.new(0i32, 20i32, 64i32, 0i32))
+    assert pipe_add_type(mut pn, p_fluid).is_some()
+    assert pipe_add_type(mut pn, p_cable).is_some()
+    let fslot: u64 = pipe_find_slot(pn, p_fluid) ?? 0u64
+    let cslot: u64 = pipe_find_slot(pn, p_cable) ?? 0u64
+    pn.slots[fslot].conns[DIR_WEST.to_u64()].mode = PC_OUT
+    pn.slots[fslot].conns[DIR_EAST.to_u64()].mode = PC_IN
+    pn.slots[cslot].conns[DIR_NORTH.to_u64()].mode = PC_OUT
+    pn.slots[cslot].conns[DIR_SOUTH.to_u64()].mode = PC_IN
+    pn.slots[cslot].eu = 20i64
+    w.pipes.push(move pn)
+    let sc: PipeScratch = PipeScratch.new()
+    let custom_eh: u64 = marrow.channel_hash("other:fe")
+    provide { marrow.SimHost(sim) } {
+        // External fluid src at (19,64,0) with 500 mB + 17 droplets; dst at (21,64,0) with 1000 mB cap.
+        assert marrow.WorldWrite.port_register(0i32, 19i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 100_000i64)
+        assert marrow.WorldWrite.port_insert(0i32, 19i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, cat.h_steam, 0u32, 500i64 * u + 17i64, false) == 500i64 * u + 17i64
+        assert marrow.WorldWrite.port_register(0i32, 21i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, marrow.PORT_ACCESS_BOTH, 81_000i64)
+        // External energy src at (20,64,-1) with 500 FE; dst at (20,64,1) pre-seeded with custom_eh (10 FE).
+        assert marrow.WorldWrite.port_register(0i32, 20i32, 64i32, -1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH, 10_000i64)
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, -1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, eh, 0u32, 500i64, false) == 500i64
+        assert marrow.WorldWrite.port_register(0i32, 20i32, 64i32, 1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, marrow.PORT_ACCESS_BOTH, 10_000i64)
+        assert marrow.WorldWrite.port_insert(0i32, 20i32, 64i32, 1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, custom_eh, 0u32, 10i64, false) == 10i64
+
+        // Tick with bidirectional_energy = false: fluid bridges 500 mB (leaving 17 droplets); cable pushes 20 EU = 200 FE, does not pull.
+        pb_tick_external(cat, cfg, mut w, mut sc, 1u64)
+        let pg: [marrow.PortSlotView; 1] = [marrow.port_slot_view_empty()]
+        let _ = marrow.WorldRead.port_slots_query(0i32, 19i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, 0u32, mut pg)
+        assert pg[0u64].amount == 17i64
+        let _ = marrow.WorldRead.port_slots_query(0i32, 21i32, 64i32, 0i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_FLUID, 0u32, mut pg)
+        assert pg[0u64].amount == 500i64 * u
+        let _ = marrow.WorldRead.port_slots_query(0i32, 20i32, 64i32, 1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 0u32, mut pg)
+        assert pg[0u64].amount == 210i64 && pg[0u64].resource_hash == custom_eh
+        let _ = marrow.WorldRead.port_slots_query(0i32, 20i32, 64i32, -1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 0u32, mut pg)
+        assert pg[0u64].amount == 500i64
+
+        // Enable bidirectional_energy: cable pulls FE from (20,64,-1) and pushes to (20,64,1).
+        cfg.bidirectional_energy = true
+        pb_tick_external(cat, cfg, mut w, mut sc, 2u64)
+        let _ = marrow.WorldRead.port_slots_query(0i32, 20i32, 64i32, -1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 0u32, mut pg)
+        assert pg[0u64].amount < 500i64
+        let pulled: i64 = 500i64 - pg[0u64].amount
+        let _ = marrow.WorldRead.port_slots_query(0i32, 20i32, 64i32, 1i32, mesh.FACE_NONE, marrow.PORT_DOMAIN_ENERGY, 0u32, mut pg)
+        assert pg[0u64].amount == 210i64 + pulled
+    }
+}
