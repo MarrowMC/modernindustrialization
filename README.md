@@ -4,7 +4,7 @@
 
 ![Modern Industrialization on standalone Marrow](docs/cover.webp)
 
-**Status:** `v0.0.2` (pre-release, `32/32` applicable subsystems in `PARITY.md` complete on standalone Minecraft `26.4.1`, `marrow ^0.3.9`).
+**Status:** `v0.0.3` (pre-release, `32/32` applicable subsystems in `PARITY.md` complete on standalone Minecraft `26.4.1`, `marrow ^0.3.10`).
 
 ## Features
 
