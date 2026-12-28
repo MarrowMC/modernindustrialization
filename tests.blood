@@ -475,7 +475,7 @@ test "simhost lifecycle, tank MCP1, steel upgrade, and save/load zero ghost scre
         assert stack_from_handle(marrow.WorldRead.player_slot_get(1u32, 0u16)).item_hash == mc_hash("water_bucket")
 
         // Verify .AnvilEval allows rename-only (empty right slot) and vetoes combining/enchanting on DynamicToolItems.
-        let rb0: [u8; 128] = [0u8; 128]
+        let rb0: [u8; 256] = [0u8; 256]
         let drill_h: marrow.StackHandle = stack_to_handle(MiStack.new(mi_hash("diesel_mining_drill"), 0u32, 1u32))
         let book_h: marrow.StackHandle = stack_to_handle(MiStack.new(mc_hash("enchanted_book"), 0u32, 1u32))
         marrow.sim_clear_anvil_result(sim)
