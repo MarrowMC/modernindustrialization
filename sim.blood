@@ -979,32 +979,28 @@ priv fn sb_put_outputs(cat: MiCatalog, rb: RecipeBook, mut m: MachineNode, r: Ma
     while k < r.io_len.to_u64() {
         let e: RecEntry = rb.entries[r.io_off.to_u64() + k]
         let ms: u32 = cat_max_stack(cat, e.hash)
-        if simulate {
-            let rem: u32 = e.amount.to_u32()
-            let pass: u32 = 0u32
-            while pass < 2u32 && rem > 0u32 {
-                let s: u64 = 0u64
-                while s < m.items.len() && s < 27u64 && rem > 0u32 {
-                    if m.items[s].can_extract && !m.items[s].can_insert {
-                        let ok: bool = if pass == 0u32 { sim_ih[s] == e.hash } else { sim_ih[s] == 0u64 && !m.items[s].locked }
-                        if ok && sim_ic[s] < ms {
-                            let take: u32 = if rem < ms - sim_ic[s] { rem } else { ms - sim_ic[s] }
-                            sim_ih[s] = e.hash
-                            sim_ic[s] += take
-                            rem -= take
-                        }
+        let rem: u32 = e.amount.to_u32()
+        let pass: u32 = 0u32
+        while pass < 2u32 && rem > 0u32 {
+            let s: u64 = 0u64
+            while s < m.items.len() && s < 27u64 && rem > 0u32 {
+                if m.items[s].can_extract && !m.items[s].can_insert && e.hash != 0u64 {
+                    let meta_ok: bool = m.items[s].stack.is_empty() || m.items[s].stack.meta_id == 0u32
+                    let lock_ok: bool = !m.items[s].locked || m.items[s].lock_hash == e.hash
+                    let ok: bool = if pass == 0u32 { sim_ih[s] == e.hash } else { sim_ih[s] == 0u64 && !m.items[s].locked }
+                    let lim: u32 = if m.items[s].cap < ms { m.items[s].cap } else { ms }
+                    if meta_ok && lock_ok && ok && sim_ic[s] < lim {
+                        let take: u32 = if rem < lim - sim_ic[s] { rem } else { lim - sim_ic[s] }
+                        sim_ih[s] = e.hash
+                        sim_ic[s] += take
+                        rem -= take
                     }
-                    s += 1u64
                 }
-                pass += 1u32
+                s += 1u64
             }
-            if rem > 0u32 { return false }
-        } else {
-            let hit: bool = e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
-            if hit {
-                let _ = mach_insert_output_item(mut m, e.hash, 0u32, e.amount.to_u32(), ms, false)
-            }
+            pass += 1u32
         }
+        if rem > 0u32 { return false }
         k += 1u64
     }
 
@@ -1019,34 +1015,49 @@ priv fn sb_put_outputs(cat: MiCatalog, rb: RecipeBook, mut m: MachineNode, r: Ma
     k = 0u64
     while k < r.fo_len.to_u64() {
         let e: RecEntry = rb.entries[r.fo_off.to_u64() + k]
-        if simulate {
-            let rem: i64 = e.amount
-            let pass: u32 = 0u32
-            while pass < 2u32 && rem > 0i64 {
-                let s: u64 = 0u64
-                while s < m.fluids.len() && s < 12u64 && rem > 0i64 {
-                    if m.fluids[s].can_extract && !m.fluids[s].can_insert {
-                        let ok: bool = if pass == 0u32 { sim_fh[s] == e.hash } else { sim_fh[s] == 0u64 && !m.fluids[s].locked }
-                        let cap: i64 = m.fluids[s].capacity
-                        if ok && sim_fa[s] < cap {
-                            let take: i64 = if rem < cap - sim_fa[s] { rem } else { cap - sim_fa[s] }
-                            sim_fh[s] = e.hash
-                            sim_fa[s] += take
-                            rem -= take
-                        }
+        let rem: i64 = e.amount
+        let pass: u32 = 0u32
+        while pass < 2u32 && rem > 0i64 {
+            let s: u64 = 0u64
+            while s < m.fluids.len() && s < 12u64 && rem > 0i64 {
+                if m.fluids[s].can_extract && !m.fluids[s].can_insert && e.hash != 0u64 {
+                    let ok: bool = if pass == 0u32 { sim_fh[s] == e.hash } else { sim_fh[s] == 0u64 && !m.fluids[s].locked }
+                    let cap: i64 = m.fluids[s].capacity
+                    if ok && sim_fa[s] < cap {
+                        let take: i64 = if rem < cap - sim_fa[s] { rem } else { cap - sim_fa[s] }
+                        sim_fh[s] = e.hash
+                        sim_fa[s] += take
+                        rem -= take
                     }
-                    s += 1u64
                 }
-                pass += 1u32
+                s += 1u64
             }
-            if rem > 0i64 { return false }
-        } else {
+            pass += 1u32
+        }
+        if rem > 0i64 { return false }
+        k += 1u64
+    }
+
+    if !simulate {
+        k = 0u64
+        while k < r.io_len.to_u64() {
+            let e: RecEntry = rb.entries[r.io_off.to_u64() + k]
+            let hit: bool = e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
+            if hit {
+                let ms: u32 = cat_max_stack(cat, e.hash)
+                let _ = mach_insert_output_item(mut m, e.hash, 0u32, e.amount.to_u32(), ms, false)
+            }
+            k += 1u64
+        }
+        k = 0u64
+        while k < r.fo_len.to_u64() {
+            let e: RecEntry = rb.entries[r.fo_off.to_u64() + k]
             let hit: bool = e.prob_bps >= 10000u16 || (rng.next_u64() % 10000u64) < e.prob_bps.to_u64()
             if hit {
                 let _ = mach_insert_output_fluid(mut m, e.hash, e.amount, false)
             }
+            k += 1u64
         }
-        k += 1u64
     }
     true
 }
@@ -1167,8 +1178,7 @@ pub fn sb_try_start_dyn(cat: MiCatalog, mut m: MachineNode, dr: DynRecipe) -> bo
     let eu_used: i64 = sb_consume_eu(cat, mut m, is_steam, want, false)
     m.used_eu = eu_used
     m.active = eu_used > 0i64
-    if m.used_eu >= m.recipe_eu_total {
-        let _ = sb_put_dyn_outputs(cat, mut m, dr, false)
+    if m.used_eu >= m.recipe_eu_total && sb_put_dyn_outputs(cat, mut m, dr, false) {
         m.used_eu = 0i64
         m.finished_recipe = true
         if m.eff_ticks < m.max_eff_ticks { m.eff_ticks += 1i32 }
@@ -1255,13 +1265,12 @@ pub fn tick_single_machine(
             if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
             if (m.used_eu > 0i64 || started) && enabled {
                 m.recipe_max_eu = crafter_recipe_max_eu(base_eu, max_eu, dr.eu, m.recipe_eu_total, m.eff_ticks)
-                let rem: i64 = m.recipe_eu_total - m.used_eu
+                let rem: i64 = if m.recipe_eu_total > m.used_eu { m.recipe_eu_total - m.used_eu } else { 0i64 }
                 let want: i64 = if m.recipe_max_eu < rem { m.recipe_max_eu } else { rem }
                 eu_used = sb_consume_eu(cat, mut m, is_steam, want, false)
                 is_act = eu_used > 0i64
                 m.used_eu += eu_used
-                if m.used_eu >= m.recipe_eu_total {
-                    let _ = sb_put_dyn_outputs(cat, mut m, dr, false)
+                if m.used_eu >= m.recipe_eu_total && sb_put_dyn_outputs(cat, mut m, dr, false) {
                     m.used_eu = 0i64
                     m.finished_recipe = true
                 }
@@ -1275,13 +1284,12 @@ pub fn tick_single_machine(
             if m.eff_ticks > m.max_eff_ticks { m.eff_ticks = m.max_eff_ticks }
             if (m.used_eu > 0i64 || started) && enabled {
                 m.recipe_max_eu = crafter_recipe_max_eu(base_eu, max_eu, ar.eu, m.recipe_eu_total, m.eff_ticks)
-                let rem: i64 = m.recipe_eu_total - m.used_eu
+                let rem: i64 = if m.recipe_eu_total > m.used_eu { m.recipe_eu_total - m.used_eu } else { 0i64 }
                 let want: i64 = if m.recipe_max_eu < rem { m.recipe_max_eu } else { rem }
                 eu_used = sb_consume_eu(cat, mut m, is_steam, want, false)
                 is_act = eu_used > 0i64
                 m.used_eu += eu_used
-                if m.used_eu >= m.recipe_eu_total {
-                    let _ = sb_put_outputs(cat, rb, mut m, ar, false, mut rng)
+                if m.used_eu >= m.recipe_eu_total && sb_put_outputs(cat, rb, mut m, ar, false, mut rng) {
                     m.used_eu = 0i64
                     m.finished_recipe = true
                 }
@@ -1670,12 +1678,12 @@ pub fn tick_multiblock(cat: MiCatalog, rb: RecipeBook, cfg: MiConfig, mut w: MiW
             if (w.machines[ci].used_eu > 0i64 || started) && enabled {
                 let rme: i64 = crafter_recipe_max_eu(base_eu, max_eu, ar.eu, tot, w.machines[ci].eff_ticks)
                 w.machines[ci].recipe_max_eu = rme
-                let rem: i64 = tot - w.machines[ci].used_eu
+                let rem: i64 = if tot > w.machines[ci].used_eu { tot - w.machines[ci].used_eu } else { 0i64 }
                 let want: i64 = if rme < rem { rme } else { rem }
                 eu_used = mb_consume_eu(cat, mut w, hidx, hn, is_steam, want, false)
                 is_act = eu_used > 0i64
                 w.machines[ci].used_eu += eu_used
-                if w.machines[ci].used_eu >= tot {
+                if w.machines[ci].used_eu >= tot && mb_put_outputs(cat, rb, mut w, hidx, hn, ar, max_fo, true, mut rng) {
                     let _ = mb_put_outputs(cat, rb, mut w, hidx, hn, ar, max_fo, false, mut rng)
                     w.machines[ci].used_eu = 0i64
                     w.machines[ci].finished_recipe = true

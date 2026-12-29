@@ -770,3 +770,242 @@ test "issue_6_portbus_fluid_energy_specials_and_pipes" {
         assert pg[0u64].amount == 210i64 + pulled
     }
 }
+
+test "issue_10_locked_output_preserves_recipe_result" {
+    // 1. SimHost distillery: lock empty output tank mid-cycle via FluidClick, verify stall and delivery on unlock.
+    let sim = marrow.sim_new()
+    defer marrow.sim_close(move sim)
+    marrow.sim_set_content_pack(sim, build_content_defs())
+    let _eid = marrow.sim_add_player(sim, 1u32, 0i32, marrow.Vec3d { x: 0.5, y: 64.0, z: 0.5 })
+    let vit: marrow.PlayerVitals = marrow.player_vitals_empty()
+    vit.health = 20.0f32
+    vit.max_health = 20.0f32
+    vit.game_mode = marrow.GAME_MODE_SURVIVAL
+    marrow.sim_set_player_vitals(sim, 1u32, .Some(vit))
+    marrow.sim_set_chunk_loaded(sim, 0i32, 0i32, 0i32, true)
+
+    let pos: BlockCoord = BlockCoord.new(0i32, 1i32, 64i32, 0i32)
+    provide { marrow.SimHost(sim) } {
+        on_init()
+        on_world_load()
+
+        let ev: marrow.EventContext = marrow.event_context_empty()
+        ev.dim = 0i32; ev.x = 1i32; ev.y = 64i32; ev.z = 0i32; ev.face = DIR_SOUTH
+        ev.player_id = 1u32; ev.block_hash = mi_hash("distillery")
+        marrow.sim_set_event_context(sim, ev)
+        on_block_place()
+        on_block_interact()
+
+        let sid: u32 = 0u32
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            assert sl[0u64].screen.kind == .Machine
+            sid = sl[0u64].screen.session_id
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            sl[0u64].world.machines[mi].eu = 3200i64
+            assert mach_insert_fluid(mut sl[0u64].world.machines[mi], mi_hash("shale_oil"), 1000i64, false) == 1000i64
+        }
+
+        // Tick 1: starts shale_oil -> 50 mB helium (10 EU/t * 200t = 2,000 EU).
+        on_server_tick()
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            assert sl[0u64].world.machines[mi].fluids[0u64].amount == 0i64
+            assert sl[0u64].world.machines[mi].used_eu > 0i64
+            assert sl[0u64].world.machines[mi].recipe_eu_total == 2000i64
+            assert sl[0u64].screen.carried.is_empty()
+            hk_handle_c2s(mut sl[0u64], 1u32, .FluidClick { session: sid, slot: 1u8, right: true })
+            assert sl[0u64].world.machines[mi].fluids[1u64].locked
+            assert sl[0u64].world.machines[mi].fluids[1u64].fluid_hash == 0u64
+        }
+
+        // Advance to tick 200: recipe reaches 2,000 EU and holds without deleting output.
+        let t: u32 = 1u32
+        while t < 200u32 { on_server_tick(); t += 1u32 }
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            assert !sl[0u64].world.machines[mi].finished_recipe
+            assert sl[0u64].world.machines[mi].active_recipe >= 0i32
+            assert sl[0u64].world.machines[mi].used_eu == 2000i64
+            assert sl[0u64].world.machines[mi].eu == 1200i64
+            assert sl[0u64].world.machines[mi].fluids[1u64].amount == 0i64
+        }
+
+        // Extra stalled ticks must not burn additional EU or clear the pending recipe.
+        let s: u32 = 0u32
+        while s < 5u32 { on_server_tick(); s += 1u32 }
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            assert !sl[0u64].world.machines[mi].finished_recipe
+            assert !sl[0u64].world.machines[mi].active
+            assert sl[0u64].world.machines[mi].used_eu == 2000i64
+            assert sl[0u64].world.machines[mi].eu == 1200i64
+            // Unlock empty output tank via FluidClick.
+            hk_handle_c2s(mut sl[0u64], 1u32, .FluidClick { session: sid, slot: 1u8, right: true })
+            assert !sl[0u64].world.machines[mi].fluids[1u64].locked
+        }
+
+        // Next tick delivers the full 50 mB helium with zero extra EU spent.
+        on_server_tick()
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            assert sl[0u64].world.machines[mi].finished_recipe
+            assert sl[0u64].world.machines[mi].used_eu == 0i64
+            assert sl[0u64].world.machines[mi].eu == 1200i64
+            assert sl[0u64].world.machines[mi].fluids[1u64].fluid_hash == mi_hash("helium")
+            assert sl[0u64].world.machines[mi].fluids[1u64].amount == 50i64
+        }
+        let u: u32 = 0u32
+        while u < 9u32 { on_server_tick(); u += 1u32 }
+        {
+            let .Some(lease) = hk_claim() else { assert false; return }
+            defer marrow.state_release<MiAnchor>(move lease)
+            let sl: [MiLiveState] = std.Box.view_of_mut<MiLiveState>(mut lease.value.inner)
+            let .Some(mi) = world_find_machine(sl[0u64].world, pos) else { assert false; return }
+            assert sl[0u64].world.machines[mi].eu == 1200i64
+            assert sl[0u64].world.machines[mi].fluids[1u64].amount == 50i64
+            assert !sl[0u64].world.machines[mi].active
+        }
+        on_shutdown()
+    }
+
+    // 2. Wrong-fluid lock, save/load while stalled at 100%, and insufficient-space (no partial insert).
+    let cat: MiCatalog = build_catalog()
+    let rb: RecipeBook = build_recipe_book()
+    let cfg: MiConfig = MiConfig.defaults()
+    let rng: prim.SplitMix64 = prim.SplitMix64.new(10u64)
+
+    let .Some(ddi) = cat_find_machine(cat, mi_hash("distillery")) else { assert false; return }
+    let dist: MachineNode = machine_node_new(cat, BlockCoord.new(0i32, 2i32, 64i32, 0i32), ddi, DIR_NORTH, 1u32)
+    dist.eu = 3200i64
+    assert mach_insert_fluid(mut dist, mi_hash("shale_oil"), 1000i64, false) == 1000i64
+    let _ = tick_single_machine(cat, rb, cfg, mut dist, mut rng)
+    dist.fluids[1u64].locked = true
+    dist.fluids[1u64].fluid_hash = cat.h_water
+    run_macerator_zero_alloc(cat, rb, cfg, mut dist, mut rng, 205u32)
+    assert !dist.finished_recipe && dist.used_eu == 2000i64 && dist.eu == 1200i64 && dist.fluids[1u64].amount == 0i64
+
+    let sw: MiWorld = MiWorld.new()
+    sw.machines.push(move dist)
+    let blob: Vec<u8> = encode_world_save(cat, sw, Vec.new<(u32, Vec<u8>)>())
+    let .Some((sw2, _ms)) = decode_world_save(cat, rb, blob.view_of()) else { assert false; return }
+    assert sw2.machines[0u64].used_eu == 2000i64 && sw2.machines[0u64].active_recipe >= 0i32
+
+    // Unlocked but only 20 mB free (< 50 mB): must not partially insert.
+    sw2.machines[0u64].fluids[1u64].locked = false
+    sw2.machines[0u64].fluids[1u64].fluid_hash = mi_hash("helium")
+    sw2.machines[0u64].fluids[1u64].amount = sw2.machines[0u64].fluids[1u64].capacity - 20i64
+    let _ = tick_single_machine(cat, rb, cfg, mut sw2.machines[0u64], mut rng)
+    assert !sw2.machines[0u64].finished_recipe && sw2.machines[0u64].used_eu == 2000i64
+    assert sw2.machines[0u64].fluids[1u64].amount == sw2.machines[0u64].fluids[1u64].capacity - 20i64
+
+    // Make exact 50 mB room: completes cleanly.
+    sw2.machines[0u64].fluids[1u64].amount = sw2.machines[0u64].fluids[1u64].capacity - 50i64
+    assert tick_single_machine(cat, rb, cfg, mut sw2.machines[0u64], mut rng)
+    assert sw2.machines[0u64].finished_recipe && sw2.machines[0u64].used_eu == 0i64 && sw2.machines[0u64].eu == 1200i64
+    assert sw2.machines[0u64].fluids[1u64].amount == sw2.machines[0u64].fluids[1u64].capacity
+
+    // 3. Locked item output on single-block MachineRecipe and DynRecipe.
+    let .Some(edi) = cat_find_machine(cat, mi_hash("electric_macerator")) else { assert false; return }
+    let emac: MachineNode = machine_node_new(cat, BlockCoord.new(0i32, 3i32, 64i32, 0i32), edi, DIR_NORTH, 1u32)
+    emac.eu = 1000i64
+    assert mach_insert_item(mut emac, mi_hash("tin_ore"), 0u32, 1u32, 64u32, false) == 1u32
+    let _ = tick_single_machine(cat, rb, cfg, mut emac, mut rng)
+    let em_tot: i64 = emac.recipe_eu_total
+    let si: u64 = 0u64
+    while si < emac.items.len() {
+        if emac.items[si].can_extract && !emac.items[si].can_insert {
+            emac.items[si].locked = true
+            emac.items[si].lock_hash = 0u64
+        }
+        si += 1u64
+    }
+    run_macerator_zero_alloc(cat, rb, cfg, mut emac, mut rng, 120u32)
+    assert !emac.finished_recipe && emac.used_eu == em_tot && emac.eu == 1000i64 - em_tot
+    assert emac.items[1u64].stack.is_empty()
+    emac.items[1u64].locked = false
+    assert tick_single_machine(cat, rb, cfg, mut emac, mut rng)
+    assert emac.finished_recipe && emac.used_eu == 0i64 && emac.eu == 1000i64 - em_tot
+    assert emac.items[1u64].stack.item_hash == mi_hash("raw_tin") && emac.items[1u64].stack.count == 3u32
+
+    let .Some(cdi) = cat_find_machine(cat, mi_hash("electric_cutting_machine")) else { assert false; return }
+    let cut: MachineNode = machine_node_new(cat, BlockCoord.new(0i32, 4i32, 64i32, 0i32), cdi, DIR_NORTH, 1u32)
+    cut.eu = 1000i64
+    assert mach_insert_item(mut cut, mc_hash("stone"), 0u32, 1u32, 64u32, false) == 1u32
+    assert mach_insert_fluid(mut cut, cat.h_lubricant, 1i64, false) == 1i64
+    let dr: DynRecipe = DynRecipe {
+        eu: 2i64, duration: 200i64, in_item: mc_hash("stone"),
+        in_fluid: cat.h_lubricant, in_fluid_amt: 1i64,
+        out_item: MiStack.new(mc_hash("stone_slab"), 0u32, 2u32),
+        out_fluid: 0u64, out_fluid_amt: 0i64,
+    }
+    assert sb_try_start_dyn(cat, mut cut, dr)
+    cut.items[1u64].locked = true
+    cut.items[1u64].lock_hash = 0u64
+    run_macerator_zero_alloc(cat, rb, cfg, mut cut, mut rng, 210u32)
+    assert !cut.finished_recipe && cut.used_eu == 400i64 && cut.eu == 600i64 && cut.items[1u64].stack.is_empty()
+    cut.items[1u64].locked = false
+    assert tick_single_machine(cat, rb, cfg, mut cut, mut rng)
+    assert cut.finished_recipe && cut.used_eu == 0i64 && cut.eu == 600i64
+    assert cut.items[1u64].stack.item_hash == mc_hash("stone_slab") && cut.items[1u64].stack.count == 2u32
+
+    // 4. Multiblock coke oven holds both item and fluid outputs atomically when fluid output hatch is locked.
+    let mw: MiWorld = MiWorld.new()
+    let .Some(codi) = cat_find_machine(cat, mi_hash("coke_oven")) else { assert false; return }
+    let co: MachineNode = machine_node_new(cat, BlockCoord.new(0i32, 10i32, 64i32, 10i32), codi, DIR_NORTH, 1u32)
+    co.shape_valid = true
+    let p_ii: BlockCoord = BlockCoord.new(0i32, 9i32, 63i32, 10i32)
+    let p_io: BlockCoord = BlockCoord.new(0i32, 11i32, 63i32, 10i32)
+    let p_fi: BlockCoord = BlockCoord.new(0i32, 9i32, 65i32, 10i32)
+    let p_fo: BlockCoord = BlockCoord.new(0i32, 11i32, 65i32, 10i32)
+    co.hatches.push(p_ii); co.hatches.push(p_io); co.hatches.push(p_fi); co.hatches.push(p_fo)
+    mw.machines.push(move co)
+    let h_ii: MachineNode = machine_node_new(cat, p_ii, cat_find_machine(cat, mi_hash("bronze_item_input_hatch")) ?? 0u32, DIR_NORTH, 1u32)
+    let _ = mach_insert_item(mut h_ii, mc_hash("coal"), 0u32, 1u32, 64u32, false)
+    mw.machines.push(move h_ii)
+    mw.machines.push(machine_node_new(cat, p_io, cat_find_machine(cat, mi_hash("bronze_item_output_hatch")) ?? 0u32, DIR_NORTH, 1u32))
+    let h_fi: MachineNode = machine_node_new(cat, p_fi, cat_find_machine(cat, mi_hash("steel_fluid_input_hatch")) ?? 0u32, DIR_NORTH, 1u32)
+    let _ = mach_insert_fluid(mut h_fi, cat.h_steam, 16000i64, false)
+    mw.machines.push(move h_fi)
+    mw.machines.push(machine_node_new(cat, p_fo, cat_find_machine(cat, mi_hash("steel_fluid_output_hatch")) ?? 0u32, DIR_NORTH, 1u32))
+
+    let _ = tick_multiblock(cat, rb, cfg, mut mw, 0u64, mut rng)
+    let co_tot: i64 = mw.machines[0u64].recipe_eu_total
+    assert co_tot > 0i64 && mw.machines[0u64].used_eu > 0i64
+    mw.machines[4u64].fluids[0u64].locked = true
+    let mt: u32 = 0u32
+    while mt < 1000u32 && mw.machines[0u64].used_eu < co_tot {
+        let _ = tick_multiblock(cat, rb, cfg, mut mw, 0u64, mut rng)
+        mt += 1u32
+    }
+    let me: u32 = 0u32
+    while me < 5u32 {
+        let _ = tick_multiblock(cat, rb, cfg, mut mw, 0u64, mut rng)
+        me += 1u32
+    }
+    assert !mw.machines[0u64].finished_recipe && mw.machines[0u64].used_eu == co_tot
+    assert mw.machines[3u64].fluids[0u64].amount == 16000i64 - co_tot
+    assert mw.machines[2u64].items[0u64].stack.is_empty()
+    assert mw.machines[4u64].fluids[0u64].amount == 0i64
+
+    mw.machines[4u64].fluids[0u64].locked = false
+    assert tick_multiblock(cat, rb, cfg, mut mw, 0u64, mut rng)
+    assert mw.machines[0u64].finished_recipe && mw.machines[0u64].used_eu == 0i64
+    assert mw.machines[3u64].fluids[0u64].amount == 16000i64 - co_tot
+    assert mw.machines[2u64].items[0u64].stack.item_hash == mi_hash("coke") && mw.machines[2u64].items[0u64].stack.count == 1u32
+    assert mw.machines[4u64].fluids[0u64].fluid_hash == cat.h_creosote && mw.machines[4u64].fluids[0u64].amount > 0i64
+}
