@@ -609,14 +609,14 @@ pub fn decode_world_save(cat: MiCatalog, rb: RecipeBook, src: [u8]) -> Option<(M
             m.active_recipe = ACTIVE_RECIPE_DYN
             m.dyn_rec = drec
             m.recipe_eu_total = if rec_tot > 0i64 { rec_tot } else { dyn_recipe_total_eu(drec) }
-            m.used_eu = if used_eu < m.recipe_eu_total { used_eu } else { 0i64 }
+            m.used_eu = if used_eu <= m.recipe_eu_total { used_eu } else { 0i64 }
             m.recipe_max_eu = rec_max
             m.max_eff_ticks = std.num.clamp(meff, 0i32, 600i32)
             m.eff_ticks = std.num.clamp(eff, 0i32, m.max_eff_ticks)
         } else if arec >= 0i32 && arec.to_u64() < rb.recipes.len() {
             m.active_recipe = arec
             m.recipe_eu_total = if rec_tot > 0i64 { rec_tot } else { recipe_total_eu(rb.recipes[arec.to_u64()]) }
-            m.used_eu = if used_eu < m.recipe_eu_total { used_eu } else { 0i64 }
+            m.used_eu = if used_eu <= m.recipe_eu_total { used_eu } else { 0i64 }
             m.recipe_max_eu = rec_max
             m.max_eff_ticks = std.num.clamp(meff, 0i32, 600i32)
             m.eff_ticks = std.num.clamp(eff, 0i32, m.max_eff_ticks)
