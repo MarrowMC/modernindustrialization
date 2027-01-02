@@ -1,0 +1,672 @@
+namespace modernindustrialization
+
+// Deterministic compact `MRCP` v2 (`MRC2`, 64-byte header) exporter for Modern
+// Industrialization's 2,074 machine recipes (24 `RT_*` types) and 181 Forge
+// Hammer recipes.
+//
+// Emits the compact `datapack` `MRC2` layout (rather than the 128-byte signed
+// `craft.MrcpBuilder` layout) so `marrow pack` ships it directly at
+// `assets/modernindustrialization/data/marrow_recipe_graph.bin` and
+// `marrow fuse` merges it into `.clot` Slot 11 (`SECT_RECIPE_GRAPH`) alongside
+// `data/modern_industrialization/recipe/` (including `--no-export-content`
+// registry builds).
+//
+// Writes the binary tables directly instead of calling
+// `datapack.RecipeCompiler.add_json` so non-consumed catalyst inputs
+// (`prob_bps == 0`) carry `datapack.ATOM_FLAG_CATALYST` and fractional input
+// probabilities (`0 < prob_bps < 10000`) are preserved in the compact JSON
+// payload. Fluid amounts are stored in millibuckets (mB), matching `datapack`,
+// JEI, and EMI (`81` units/mB applies only to `PORT_DOMAIN_FLUID`).
+
+/// Default FE per MI EU used for `RecipeRecord.energy_cost` (matches `MiConfig.fe_per_eu`).
+pub const MI_MRC2_DEFAULT_FE_PER_EU: i64 = 10i64
+
+/// Canonical Forge Hammer recipe type slug under `modern_industrialization:`.
+pub const MI_FORGE_HAMMER_TYPE_SLUG: str = "forge_hammer"
+
+/// Returns the canonical recipe type slug (under `modern_industrialization:`) for `rt` (`0..24`).
+pub fn recipe_type_slug(rt: u8) -> str {
+    match rt {
+        0u8 => "assembler",
+        1u8 => "blast_furnace",
+        2u8 => "centrifuge",
+        3u8 => "chemical_reactor",
+        4u8 => "coke_oven",
+        5u8 => "compressor",
+        6u8 => "cutting_machine",
+        7u8 => "distillation_tower",
+        8u8 => "distillery",
+        9u8 => "electrolyzer",
+        10u8 => "furnace",
+        11u8 => "fusion_reactor",
+        12u8 => "heat_exchanger",
+        13u8 => "implosion_compressor",
+        14u8 => "macerator",
+        15u8 => "mixer",
+        16u8 => "oil_drilling_rig",
+        17u8 => "packer",
+        18u8 => "polarizer",
+        19u8 => "pressurizer",
+        20u8 => "quarry",
+        21u8 => "unpacker",
+        22u8 => "vacuum_freezer",
+        23u8 => "wiremill",
+        _ => "unknown",
+    }
+}
+
+/// Returns the human-readable category title for machine recipe type `rt` (`0..24`).
+pub fn recipe_type_title(rt: u8) -> str {
+    match rt {
+        0u8 => "Assembler",
+        1u8 => "Blast Furnace",
+        2u8 => "Centrifuge",
+        3u8 => "Chemical Reactor",
+        4u8 => "Coke Oven",
+        5u8 => "Compressor",
+        6u8 => "Cutting Machine",
+        7u8 => "Distillation Tower",
+        8u8 => "Distillery",
+        9u8 => "Electrolyzer",
+        10u8 => "Furnace",
+        11u8 => "Fusion Reactor",
+        12u8 => "Heat Exchanger",
+        13u8 => "Implosion Compressor",
+        14u8 => "Macerator",
+        15u8 => "Mixer",
+        16u8 => "Oil Drilling Rig",
+        17u8 => "Packer",
+        18u8 => "Polarizer",
+        19u8 => "Pressurizer",
+        20u8 => "Quarry",
+        21u8 => "Unpacker",
+        22u8 => "Vacuum Freezer",
+        23u8 => "Wiremill",
+        _ => "Machine",
+    }
+}
+
+/// Returns the canonical workstation icon block ID for machine recipe type `rt` (`0..24`).
+pub fn recipe_type_icon(rt: u8) -> str {
+    match rt {
+        0u8 => "modern_industrialization:assembler",
+        1u8 => "modern_industrialization:electric_blast_furnace",
+        2u8 => "modern_industrialization:centrifuge",
+        3u8 => "modern_industrialization:chemical_reactor",
+        4u8 => "modern_industrialization:coke_oven",
+        5u8 => "modern_industrialization:bronze_compressor",
+        6u8 => "modern_industrialization:bronze_cutting_machine",
+        7u8 => "modern_industrialization:distillation_tower",
+        8u8 => "modern_industrialization:distillery",
+        9u8 => "modern_industrialization:electrolyzer",
+        10u8 => "modern_industrialization:bronze_furnace",
+        11u8 => "modern_industrialization:fusion_reactor",
+        12u8 => "modern_industrialization:heat_exchanger",
+        13u8 => "modern_industrialization:implosion_compressor",
+        14u8 => "modern_industrialization:bronze_macerator",
+        15u8 => "modern_industrialization:bronze_mixer",
+        16u8 => "modern_industrialization:oil_drilling_rig",
+        17u8 => "modern_industrialization:steel_packer",
+        18u8 => "modern_industrialization:polarizer",
+        19u8 => "modern_industrialization:pressurizer",
+        20u8 => "modern_industrialization:steam_quarry",
+        21u8 => "modern_industrialization:steel_unpacker",
+        22u8 => "modern_industrialization:vacuum_freezer",
+        23u8 => "modern_industrialization:steel_wiremill",
+        _ => "modern_industrialization:forge_hammer",
+    }
+}
+
+@derive(Copy, Eq)
+priv struct Mrc2StageRef {
+    pub id_hash: u64
+    pub is_forge_hammer: bool
+    pub rec_idx: u32
+    pub local_idx: u32
+}
+
+@derive(Copy, Eq)
+priv struct Mrc2CsrPair {
+    pub k: u64
+    pub v: u32
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrc2_clamp_u32(v: i64) -> u32 {
+    if v <= 0i64 {
+        0u32
+    } else if v >= 0xFFFF_FFFFi64 {
+        0xFFFF_FFFFu32
+    } else {
+        v.to_u32()
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrc2_bps_to_q16(bps: u16) -> u16 {
+    if bps == 0u16 {
+        0u16
+    } else if bps >= 10000u16 {
+        datapack.CHANCE_FULL_Q16
+    } else {
+        let q: u64 = (bps.to_u64() * 65535u64 + 5000u64) / 10000u64
+        if q == 0u64 {
+            1u16
+        } else if q >= 65535u64 {
+            65534u16
+        } else {
+            q.to_u16()
+        }
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn mrc2_total_fe_u32(total_eu: i64) -> u32 {
+    if total_eu <= 0i64 {
+        return 0u32
+    }
+    let max_eu: i64 = 0xFFFF_FFFFi64 / MI_MRC2_DEFAULT_FE_PER_EU
+    if total_eu > max_eu {
+        0xFFFF_FFFFu32
+    } else {
+        (total_eu * MI_MRC2_DEFAULT_FE_PER_EU).to_u32()
+    }
+}
+
+priv fn mrc2_build_csr(mut pairs: Vec<Mrc2CsrPair>) -> (Vec<u64>, Vec<u32>, Vec<u32>) {
+    if pairs.len() > 1u64 {
+        let ps = pairs.view_of_mut()
+        std.slice.sort_by(mut ps, |a: Mrc2CsrPair, b: Mrc2CsrPair| -> Ordering {
+            if a.k < b.k {
+                Ordering.Less
+            } else if a.k > b.k {
+                Ordering.Greater
+            } else if a.v < b.v {
+                Ordering.Less
+            } else if a.v > b.v {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        })
+    }
+    let keys: Vec<u64> = Vec.new<u64>()
+    let offs: Vec<u32> = Vec.new<u32>()
+    let edges: Vec<u32> = Vec.with_capacity<u32>(pairs.len())
+    let n: u64 = pairs.len()
+    let i: u64 = 0u64
+    while i < n {
+        let k: u64 = pairs[i].k
+        keys.push(k)
+        offs.push(edges.len().to_u32())
+        let has_prev: bool = false
+        let prev_v: u32 = 0u32
+        while i < n && pairs[i].k == k {
+            let v: u32 = pairs[i].v
+            if !has_prev || v != prev_v {
+                edges.push(v)
+                prev_v = v
+                has_prev = true
+            }
+            i += 1u64
+        }
+    }
+    offs.push(edges.len().to_u32())
+    (move keys, move offs, move edges)
+}
+
+priv fn mrc2_push_input(
+    e: RecEntry,
+    is_fluid: bool,
+    slot_idx: u8,
+    ridx: u32,
+    mut slots: Vec<datapack.RecipeIngredientSlot>,
+    mut atoms: Vec<datapack.IngredientAtom>,
+    mut in_pairs: Vec<Mrc2CsrPair>,
+) {
+    let kind: u8 = if e.is_tag {
+        datapack.atom_kind_code(.Tag)
+    } else if is_fluid {
+        datapack.atom_kind_code(.Fluid)
+    } else {
+        datapack.atom_kind_code(.Item)
+    }
+    let aflags: u8 = if e.prob_bps == 0u16 { datapack.ATOM_FLAG_CATALYST } else { 0u8 }
+    let aoff: u32 = atoms.len().to_u32()
+    atoms.push(datapack.IngredientAtom {
+        id_hash: e.hash,
+        kind: kind,
+        flags: aflags,
+        pad: 0u16,
+        count: mrc2_clamp_u32(e.amount),
+    })
+    slots.push(datapack.RecipeIngredientSlot {
+        atom_off: aoff,
+        atom_len: 1u16,
+        slot_index: slot_idx,
+        flags: 0u8,
+    })
+    in_pairs.push(Mrc2CsrPair { k: e.hash, v: ridx })
+}
+
+priv fn mrc2_push_output(
+    e: RecEntry,
+    is_fluid: bool,
+    ridx: u32,
+    mut outputs: Vec<datapack.RecipeOutput>,
+    mut out_pairs: Vec<Mrc2CsrPair>,
+) {
+    let kind: u8 = if e.is_tag {
+        datapack.atom_kind_code(.Tag)
+    } else if is_fluid {
+        datapack.atom_kind_code(.Fluid)
+    } else {
+        datapack.atom_kind_code(.Item)
+    }
+    outputs.push(datapack.RecipeOutput {
+        id_hash: e.hash,
+        count: mrc2_clamp_u32(e.amount),
+        chance_q16: mrc2_bps_to_q16(e.prob_bps),
+        kind: kind,
+        flags: 0u8,
+    })
+    out_pairs.push(Mrc2CsrPair { k: e.hash, v: ridx })
+}
+
+priv fn mrc2_write_machine_payload(
+    mut payload: std.bytes.Bytes,
+    rb: RecipeBook,
+    r: MachineRecipe,
+    slug: str,
+    local_idx: u32,
+    total_eu: i64,
+    total_fe: u32,
+) {
+    payload.push_str("{\"type\":\"modern_industrialization:")
+    payload.push_str(slug)
+    payload.push_str("\",\"id\":\"modern_industrialization:machine/")
+    payload.push_str(slug)
+    payload.push_str("/")
+    payload.push_u64(local_idx.to_u64())
+    payload.push_str("\",\"title\":\"")
+    payload.push_str(recipe_type_title(r.rec_type))
+    payload.push_str("\",\"icon\":\"")
+    payload.push_str(recipe_type_icon(r.rec_type))
+    payload.push_str("\",\"eu\":")
+    payload.push_u64(if r.eu > 0i64 { r.eu.to_u64() } else { 0u64 })
+    payload.push_str(",\"duration\":")
+    payload.push_u64(if r.duration > 0i64 { r.duration.to_u64() } else { 0u64 })
+    payload.push_str(",\"total_eu\":")
+    payload.push_u64(if total_eu > 0i64 { total_eu.to_u64() } else { 0u64 })
+    payload.push_str(",\"energy\":")
+    payload.push_u64(total_fe.to_u64())
+
+    // Preserve fractional input consumption probabilities (e.g. quarry/oil-rig drills).
+    let has_frac_in: bool = false
+    let k: u64 = 0u64
+    while k < r.ii_len.to_u64() {
+        let pb: u16 = rb.entries[r.ii_off.to_u64() + k].prob_bps
+        if pb > 0u16 && pb < 10000u16 { has_frac_in = true }
+        k += 1u64
+    }
+    k = 0u64
+    while k < r.fi_len.to_u64() {
+        let pb: u16 = rb.entries[r.fi_off.to_u64() + k].prob_bps
+        if pb > 0u16 && pb < 10000u16 { has_frac_in = true }
+        k += 1u64
+    }
+    if has_frac_in {
+        payload.push_str(",\"input_prob_bps\":[")
+        let first: bool = true
+        k = 0u64
+        while k < r.ii_len.to_u64() {
+            if !first { payload.push_byte(',') }
+            first = false
+            payload.push_u64(rb.entries[r.ii_off.to_u64() + k].prob_bps.to_u64())
+            k += 1u64
+        }
+        k = 0u64
+        while k < r.fi_len.to_u64() {
+            if !first { payload.push_byte(',') }
+            first = false
+            payload.push_u64(rb.entries[r.fi_off.to_u64() + k].prob_bps.to_u64())
+            k += 1u64
+        }
+        payload.push_byte(']')
+    }
+    payload.push_byte('}')
+}
+
+priv fn mrc2_write_forge_hammer_payload(mut payload: std.bytes.Bytes, local_idx: u32, damage: u32) {
+    payload.push_str("{\"type\":\"modern_industrialization:forge_hammer\",\"id\":\"modern_industrialization:forge_hammer/")
+    payload.push_u64(local_idx.to_u64())
+    payload.push_str("\",\"title\":\"Forge Hammer\",\"icon\":\"modern_industrialization:forge_hammer\",\"damage\":")
+    payload.push_u64(damage.to_u64())
+    payload.push_byte('}')
+}
+
+/// Encodes all machine and Forge Hammer recipes in `rb` as a deterministic,
+/// compact 64-byte-header `MRCP` v2 (`MRC2`) buffer targeting `wire.MC_26_4_1`.
+pub fn build_recipe_graph_mrc2_from(rb: RecipeBook) -> Vec<u8> {
+    let total_est: u64 = rb.recipes.len() + rb.forge_hammer.len()
+    let refs: Vec<Mrc2StageRef> = Vec.with_capacity<Mrc2StageRef>(total_est)
+
+    let t: u64 = 0u64
+    while t < RT_COUNT {
+        let slug: str = recipe_type_slug(t.to_u8())
+        let off: u32 = rb.type_off[t]
+        let len: u32 = rb.type_len[t]
+        let li: u32 = 0u32
+        while li < len {
+            let rid: str = "modern_industrialization:machine/${slug}/${li}"
+            refs.push(Mrc2StageRef {
+                id_hash: prim.id_hash_full(rid),
+                is_forge_hammer: false,
+                rec_idx: off + li,
+                local_idx: li,
+            })
+            li += 1u32
+        }
+        t += 1u64
+    }
+
+    let fi: u64 = 0u64
+    while fi < rb.forge_hammer.len() {
+        let li: u32 = fi.to_u32()
+        let rid: str = "modern_industrialization:forge_hammer/${li}"
+        refs.push(Mrc2StageRef {
+            id_hash: prim.id_hash_full(rid),
+            is_forge_hammer: true,
+            rec_idx: li,
+            local_idx: li,
+        })
+        fi += 1u64
+    }
+
+    if refs.len() > 1u64 {
+        let rs = refs.view_of_mut()
+        std.slice.sort_by(mut rs, |a: Mrc2StageRef, b: Mrc2StageRef| -> Ordering {
+            if a.id_hash < b.id_hash {
+                Ordering.Less
+            } else if a.id_hash > b.id_hash {
+                Ordering.Greater
+            } else {
+                Ordering.Equal
+            }
+        })
+    }
+
+    let recs: Vec<datapack.RecipeRecord> = Vec.with_capacity<datapack.RecipeRecord>(refs.len())
+    let slots: Vec<datapack.RecipeIngredientSlot> = Vec.with_capacity<datapack.RecipeIngredientSlot>(refs.len() * 2u64)
+    let atoms: Vec<datapack.IngredientAtom> = Vec.with_capacity<datapack.IngredientAtom>(refs.len() * 2u64)
+    let outputs: Vec<datapack.RecipeOutput> = Vec.with_capacity<datapack.RecipeOutput>(refs.len())
+    let payload: std.bytes.Bytes = std.bytes.Bytes.with_capacity(refs.len() * 192u64)
+    let in_pairs: Vec<Mrc2CsrPair> = Vec.with_capacity<Mrc2CsrPair>(refs.len() * 2u64)
+    let out_pairs: Vec<Mrc2CsrPair> = Vec.with_capacity<Mrc2CsrPair>(refs.len())
+
+    let custom_kind: u8 = datapack.recipe_kind_code(.Custom)
+    let fh_type_hash: u64 = prim.id_hash(MI_NS, MI_FORGE_HAMMER_TYPE_SLUG)
+    let fh_tools_tag: u64 = prim.id_hash(MI_NS, "forge_hammer_tools")
+    let has_prev_id: bool = false
+    let prev_id: u64 = 0u64
+
+    let i: u64 = 0u64
+    while i < refs.len() {
+        let rf: Mrc2StageRef = refs[i]
+        i += 1u64
+        if has_prev_id && rf.id_hash == prev_id {
+            continue
+        }
+        has_prev_id = true
+        prev_id = rf.id_hash
+
+        let ridx: u32 = recs.len().to_u32()
+        let in_off: u32 = slots.len().to_u32()
+        let out_off: u32 = outputs.len().to_u32()
+        let p_off: u32 = payload.len().to_u32()
+
+        if rf.is_forge_hammer {
+            let fr: ForgeHammerRecipe = rb.forge_hammer[rf.rec_idx.to_u64()]
+            mrc2_push_input(
+                RecEntry { hash: fr.ing_hash, amount: fr.in_count.to_i64(), prob_bps: 10000u16, is_tag: fr.ing_is_tag },
+                false, 0u8, ridx, mut slots, mut atoms, mut in_pairs,
+            )
+            let in_len: u8 = if fr.damage > 0u32 {
+                mrc2_push_input(
+                    RecEntry { hash: fh_tools_tag, amount: 1i64, prob_bps: 0u16, is_tag: true },
+                    false, 1u8, ridx, mut slots, mut atoms, mut in_pairs,
+                )
+                2u8
+            } else {
+                1u8
+            }
+            mrc2_push_output(
+                RecEntry { hash: fr.out_hash, amount: fr.out_count.to_i64(), prob_bps: 10000u16, is_tag: false },
+                false, ridx, mut outputs, mut out_pairs,
+            )
+            mrc2_write_forge_hammer_payload(mut payload, rf.local_idx, fr.damage)
+            let p_len: u32 = (payload.len() - p_off.to_u64()).to_u32()
+            recs.push(datapack.RecipeRecord {
+                recipe_id_hash: rf.id_hash,
+                type_hash: fh_type_hash,
+                in_off: in_off,
+                out_off: out_off,
+                shaped_idx: datapack.NO_SHAPED_PATTERN,
+                duration_ticks: 0u32,
+                energy_cost: 0u32,
+                exp_bits: 0u32,
+                payload_off: p_off,
+                payload_len: p_len,
+                kind: custom_kind,
+                in_len: in_len,
+                out_len: 1u8,
+                flags: datapack.REC_FLAG_HAS_PAYLOAD,
+                group_hash_lo: 0u32,
+            })
+        } else {
+            let r: MachineRecipe = rb.recipes[rf.rec_idx.to_u64()]
+            let slug: str = recipe_type_slug(r.rec_type)
+            let sidx: u8 = 0u8
+            let k: u64 = 0u64
+            while k < r.ii_len.to_u64() && sidx < 255u8 {
+                mrc2_push_input(rb.entries[r.ii_off.to_u64() + k], false, sidx, ridx, mut slots, mut atoms, mut in_pairs)
+                sidx += 1u8
+                k += 1u64
+            }
+            k = 0u64
+            while k < r.fi_len.to_u64() && sidx < 255u8 {
+                mrc2_push_input(rb.entries[r.fi_off.to_u64() + k], true, sidx, ridx, mut slots, mut atoms, mut in_pairs)
+                sidx += 1u8
+                k += 1u64
+            }
+            let olen: u8 = 0u8
+            k = 0u64
+            while k < r.io_len.to_u64() && olen < 255u8 {
+                mrc2_push_output(rb.entries[r.io_off.to_u64() + k], false, ridx, mut outputs, mut out_pairs)
+                olen += 1u8
+                k += 1u64
+            }
+            k = 0u64
+            while k < r.fo_len.to_u64() && olen < 255u8 {
+                mrc2_push_output(rb.entries[r.fo_off.to_u64() + k], true, ridx, mut outputs, mut out_pairs)
+                olen += 1u8
+                k += 1u64
+            }
+            let total_eu: i64 = recipe_total_eu(r)
+            let total_fe: u32 = mrc2_total_fe_u32(total_eu)
+            mrc2_write_machine_payload(mut payload, rb, r, slug, rf.local_idx, total_eu, total_fe)
+            let p_len: u32 = (payload.len() - p_off.to_u64()).to_u32()
+            recs.push(datapack.RecipeRecord {
+                recipe_id_hash: rf.id_hash,
+                type_hash: prim.id_hash(MI_NS, slug),
+                in_off: in_off,
+                out_off: out_off,
+                shaped_idx: datapack.NO_SHAPED_PATTERN,
+                duration_ticks: mrc2_clamp_u32(r.duration),
+                energy_cost: total_fe,
+                exp_bits: 0u32,
+                payload_off: p_off,
+                payload_len: p_len,
+                kind: custom_kind,
+                in_len: sidx,
+                out_len: olen,
+                flags: datapack.REC_FLAG_HAS_PAYLOAD,
+                group_hash_lo: 0u32,
+            })
+        }
+    }
+
+    let (ok_keys, ok_offs, ok_edges): (Vec<u64>, Vec<u32>, Vec<u32>) = mrc2_build_csr(mut out_pairs)
+    let (ik_keys, ik_offs, ik_edges): (Vec<u64>, Vec<u32>, Vec<u32>) = mrc2_build_csr(mut in_pairs)
+
+    let rn: u64 = recs.len()
+    let sln: u64 = slots.len()
+    let an: u64 = atoms.len()
+    let on: u64 = outputs.len()
+    let okn: u64 = ok_keys.len()
+    let oen: u64 = ok_edges.len()
+    let ikn: u64 = ik_keys.len()
+    let ien: u64 = ik_edges.len()
+    let pln: u64 = payload.len()
+    let hflags: u32 = if pln > 0u64 { datapack.MRCP2_FLAG_HAS_PAYLOADS } else { 0u32 }
+
+    let payload_off: u64 = datapack.MRCP2_HEADER_BYTES
+        + rn * datapack.MRCP2_RECIPE_BYTES
+        + sln * datapack.MRCP2_SLOT_BYTES
+        + an * datapack.MRCP2_ATOM_BYTES
+        + on * datapack.MRCP2_OUTPUT_BYTES
+        + okn * 8u64
+        + (okn + 1u64) * 4u64
+        + oen * 4u64
+        + ikn * 8u64
+        + (ikn + 1u64) * 4u64
+        + ien * 4u64
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(payload_off + pln)
+
+    out.push_u32_le(datapack.MRCP2_MAGIC)
+    out.push_u32_le(datapack.MRCP2_VERSION)
+    out.push_u32_le(rn.to_u32())
+    out.push_u32_le(sln.to_u32())
+    out.push_u32_le(an.to_u32())
+    out.push_u32_le(on.to_u32())
+    out.push_u32_le(0u32)
+    out.push_u32_le(okn.to_u32())
+    out.push_u32_le(oen.to_u32())
+    out.push_u32_le(ikn.to_u32())
+    out.push_u32_le(ien.to_u32())
+    out.push_u32_le(pln.to_u32())
+    out.push_u32_le(hflags)
+    out.push_u32_le(wire.MC_26_4_1)
+    out.push_u32_le(datapack.MRCP2_HEADER_BYTES.to_u32())
+    out.push_u32_le(payload_off.to_u32())
+
+    i = 0u64
+    while i < rn {
+        let r: datapack.RecipeRecord = recs[i]
+        out.push_u64_le(r.recipe_id_hash)
+        out.push_u64_le(r.type_hash)
+        out.push_u32_le(r.in_off)
+        out.push_u32_le(r.out_off)
+        out.push_u32_le(r.shaped_idx)
+        out.push_u32_le(r.duration_ticks)
+        out.push_u32_le(r.energy_cost)
+        out.push_u32_le(r.exp_bits)
+        out.push_u32_le(r.payload_off)
+        out.push_u32_le(r.payload_len)
+        out.push_byte(r.kind)
+        out.push_byte(r.in_len)
+        out.push_byte(r.out_len)
+        out.push_byte(r.flags)
+        out.push_u32_le(r.group_hash_lo)
+        i += 1u64
+    }
+    i = 0u64
+    while i < sln {
+        let s: datapack.RecipeIngredientSlot = slots[i]
+        out.push_u32_le(s.atom_off)
+        out.push_u16_le(s.atom_len)
+        out.push_byte(s.slot_index)
+        out.push_byte(s.flags)
+        i += 1u64
+    }
+    i = 0u64
+    while i < an {
+        let a: datapack.IngredientAtom = atoms[i]
+        out.push_u64_le(a.id_hash)
+        out.push_byte(a.kind)
+        out.push_byte(a.flags)
+        out.push_u16_le(a.pad)
+        out.push_u32_le(a.count)
+        i += 1u64
+    }
+    i = 0u64
+    while i < on {
+        let o: datapack.RecipeOutput = outputs[i]
+        out.push_u64_le(o.id_hash)
+        out.push_u32_le(o.count)
+        out.push_u16_le(o.chance_q16)
+        out.push_byte(o.kind)
+        out.push_byte(o.flags)
+        i += 1u64
+    }
+    i = 0u64
+    while i < okn { out.push_u64_le(ok_keys[i]); i += 1u64 }
+    i = 0u64
+    while i <= okn { out.push_u32_le(ok_offs[i]); i += 1u64 }
+    i = 0u64
+    while i < oen { out.push_u32_le(ok_edges[i]); i += 1u64 }
+    i = 0u64
+    while i < ikn { out.push_u64_le(ik_keys[i]); i += 1u64 }
+    i = 0u64
+    while i <= ikn { out.push_u32_le(ik_offs[i]); i += 1u64 }
+    i = 0u64
+    while i < ien { out.push_u32_le(ik_edges[i]); i += 1u64 }
+    if pln > 0u64 {
+        out.push_bytes(payload.view_of())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Builds the deterministic compact `MRC2` recipe graph for all 2,074 MI
+/// machine recipes and 181 Forge Hammer recipes.
+pub fn build_recipe_graph_mrc2() -> Vec<u8> {
+    let rb: RecipeBook = build_recipe_book()
+    build_recipe_graph_mrc2_from(rb)
+}
+
+/// Builds the canonical companion `.clot` consumed by `marrow pack`,
+/// `marrow export-content`, and `marrow fuse --compile`, containing `MCNT`
+/// (`SECT_CONTENT_DEFS`, slot 10) and the compact `MRC2` recipe graph
+/// (`SECT_RECIPE_GRAPH`, slot 11).
+pub fn build_modernindustrialization_mcnt_clot() -> Vec<u8> {
+    let mcnt: Vec<u8> = build_content_defs()
+    let total: u32 = 0u32
+    let t: u64 = 0u64
+    while t < content.TABLE_COUNT {
+        total += content.count_of(mcnt.view_of(), t)
+        t += 1u64
+    }
+    if content.ContentPackView.open_fast(mcnt.view_of()) is .Ok { value: mv } {
+        total += mv.custom_stat_count()
+        total += mv.game_rule_count()
+        total += mv.criterion_trigger_count()
+        total += mv.game_event_count()
+        total += mv.potion_count()
+        total += mv.poi_type_count()
+        total += mv.villager_prof_count()
+        total += mv.vanilla_block_light_count()
+    }
+    let mrcp: Vec<u8> = build_recipe_graph_mrc2()
+    let rec_cnt: u32 = datapack.mrcp2_recipe_count(mrcp.view_of())
+    let cb: pack.ClotBuilder = pack.ClotBuilder.new()
+    let _: u32 = cb.add_mod("modernindustrialization", "0.0.3", 2u8, 0u64, 0u64)
+    let topo: [u16; 1] = [0u16]
+    cb.set_topo_order(topo)
+    if total > 0u32 {
+        cb.set_section_bytes(pack.SECT_CONTENT_DEFS, total, mcnt.view_of())
+    }
+    if rec_cnt > 0u32 {
+        cb.set_section_bytes(pack.SECT_RECIPE_GRAPH, rec_cnt, mrcp.view_of())
+    }
+    pack.ClotBuilder.finish(move cb)
+}
