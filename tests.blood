@@ -1132,7 +1132,8 @@ test "mrc2_recipe_graph_export_counts_fidelity_and_determinism" {
                     assert a0.kind == k_fluid && a0.count == 1000u32
                     assert a1.kind == k_fluid && a1.count == 250u32
                     assert o0.kind == k_fluid && o0.count == 1200u32 && o0.chance_q16 == datapack.CHANCE_FULL_Q16
-                    assert rec.duration_ticks == 300u32 && rec.energy_cost == 36000u32
+                    assert rec.duration_ticks == 300u32 && rec.energy_cost == 12u32
+                    assert (rec.flags & datapack.REC_FLAG_ENERGY_PER_TICK) != 0u8
                     saw_boosted_diesel = true
                 }
             }
@@ -1146,7 +1147,8 @@ test "mrc2_recipe_graph_export_counts_fidelity_and_determinism" {
                     assert a0.kind == k_tag && a0.count == 1u32
                     assert o0.kind == k_item && o0.count == 1u32 && o0.chance_q16 == datapack.CHANCE_FULL_Q16
                     assert o1.kind == k_item && o1.count == 1u32 && o1.chance_q16 == 32768u16
-                    assert rec.duration_ticks == 50u32 && rec.energy_cost == 1000u32
+                    assert rec.duration_ticks == 50u32 && rec.energy_cost == 2u32
+                    assert (rec.flags & datapack.REC_FLAG_ENERGY_PER_TICK) != 0u8
                     saw_raw_copper_mac = true
                 }
             }
@@ -1181,6 +1183,74 @@ test "mrc2_recipe_graph_export_counts_fidelity_and_determinism" {
     assert std.bytes.eq(pack.section_slice(clot_a.view_of(), pack.SECT_CONTENT_DEFS), mcnt.view_of())
     assert pack.section_elem_count(clot_a.view_of(), pack.SECT_RECIPE_GRAPH) == expected_total
     assert std.bytes.eq(pack.section_slice(clot_a.view_of(), pack.SECT_RECIPE_GRAPH), raw)
+
+    // MRCC v1 category metadata and craft.MrcpView typed/per-tick checks (#18).
+    assert (datapack.mrcp2_flags(raw) & datapack.MRCP2_FLAG_HAS_CATEGORIES) != 0u32
+    let mrcc: [u8] = datapack.mrcp2_category_chunk(raw)
+    assert mrcc.len() > 0u64 && datapack.verify_mrcc(mrcc)
+    assert datapack.mrcp2_category_count(raw) == MI_MRC2_CATEGORY_COUNT
+
+    let .Ok(mv) = craft.MrcpView.open_any(raw) else { assert false; return }
+    assert craft.MrcpView.is_compact(mv)
+    assert craft.MrcpView.category_count(mv) == 25u32
+
+    let ct: u64 = 0u64
+    while ct < RT_COUNT {
+        let rt: u8 = ct.to_u8()
+        let th: u64 = prim.id_hash(MI_NS, recipe_type_slug(rt))
+        let .Some(ci) = craft.MrcpView.find_category(mv, raw, th) else { assert false; return }
+        let .Some(cat) = craft.MrcpView.category_at(mv, raw, ci) else { assert false; return }
+        assert cat.type_hash == th
+        assert cat.icon_hash == full_hash(recipe_type_icon(rt))
+        assert content.find_block(mcnt.view_of(), cat.icon_hash).is_some()
+        assert cat.sort_order == ((ct + 1u64) * 10u64).to_i32()
+        assert cat.workstation_count >= 1u16
+        assert std.bytes.eq(craft.MrcpView.category_title_bytes(mv, raw, ci), recipe_type_title(rt))
+        assert std.bytes.eq(craft.MrcpView.category_title_key_bytes(mv, raw, ci), recipe_type_title_key(rt))
+        assert std.bytes.eq(craft.MrcpView.category_layout_bytes(mv, raw, ci), recipe_type_layout(rt))
+        assert std.bytes.eq(craft.MrcpView.category_energy_unit_bytes(mv, raw, ci), "EU")
+        let wi: u16 = 0u16
+        while wi < cat.workstation_count {
+            let .Some(wh) = craft.MrcpView.category_workstation_at(mv, raw, ci, wi) else { assert false; return }
+            assert content.find_block(mcnt.view_of(), wh).is_some()
+            wi += 1u16
+        }
+        ct += 1u64
+    }
+
+    // Multi-tier workstation ordering: macerator (bronze, steel, electric) and blast_furnace (steam, electric).
+    let .Some(mac_ci) = craft.MrcpView.find_category(mv, raw, prim.id_hash(MI_NS, "macerator")) else { assert false; return }
+    let .Some(mac_cat) = craft.MrcpView.category_at(mv, raw, mac_ci) else { assert false; return }
+    assert mac_cat.workstation_count == 3u16
+    assert craft.MrcpView.category_workstation_at(mv, raw, mac_ci, 0u16) == .Some(mi_hash("bronze_macerator"))
+    assert craft.MrcpView.category_workstation_at(mv, raw, mac_ci, 1u16) == .Some(mi_hash("steel_macerator"))
+    assert craft.MrcpView.category_workstation_at(mv, raw, mac_ci, 2u16) == .Some(mi_hash("electric_macerator"))
+
+    let .Some(bf_ci) = craft.MrcpView.find_category(mv, raw, prim.id_hash(MI_NS, "blast_furnace")) else { assert false; return }
+    let .Some(bf_cat) = craft.MrcpView.category_at(mv, raw, bf_ci) else { assert false; return }
+    assert bf_cat.workstation_count == 2u16
+    assert craft.MrcpView.category_workstation_at(mv, raw, bf_ci, 0u16) == .Some(mi_hash("steam_blast_furnace"))
+    assert craft.MrcpView.category_workstation_at(mv, raw, bf_ci, 1u16) == .Some(mi_hash("electric_blast_furnace"))
+
+    // Forge Hammer category.
+    let .Some(fh_ci) = craft.MrcpView.find_category(mv, raw, fh_th) else { assert false; return }
+    let .Some(fh_cat) = craft.MrcpView.category_at(mv, raw, fh_ci) else { assert false; return }
+    assert fh_cat.sort_order == 0i32 && fh_cat.workstation_count == 1u16
+    assert std.bytes.eq(craft.MrcpView.category_energy_unit_bytes(mv, raw, fh_ci), "EU")
+    assert std.bytes.eq(craft.MrcpView.category_title_bytes(mv, raw, fh_ci), "Forge Hammer")
+    assert craft.MrcpView.category_workstation_at(mv, raw, fh_ci, 0u16) == .Some(mi_hash("forge_hammer"))
+
+    // Every machine recipe sets REC_FLAG_ENERGY_PER_TICK (native EU/t); Forge Hammer does not.
+    let vi: u32 = 0u32
+    while vi < expected_total {
+        let .Some(vr) = craft.MrcpView.recipe_at(mv, raw, vi) else { assert false; return }
+        if vr.cat_hash == fh_th {
+            assert !craft.MrcpView.recipe_is_energy_per_tick(mv, raw, vi)
+        } else {
+            assert craft.MrcpView.recipe_is_energy_per_tick(mv, raw, vi)
+        }
+        vi += 1u32
+    }
 }
 
 priv fn mi_t16_setup_sim(mcnt: [u8], seed: u64, loaded: bool) -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {

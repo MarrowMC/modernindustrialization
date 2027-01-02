@@ -18,8 +18,11 @@ namespace modernindustrialization
 // payload. Fluid amounts are stored in millibuckets (mB), matching `datapack`,
 // JEI, and EMI (`81` units/mB applies only to `PORT_DOMAIN_FLUID`).
 
-/// Default FE per MI EU used for `RecipeRecord.energy_cost` (matches `MiConfig.fe_per_eu`).
-pub const MI_MRC2_DEFAULT_FE_PER_EU: i64 = 10i64
+/// Display-only `MRCC` v1 energy unit label for Modern Industrialization categories.
+pub const MI_MRC2_ENERGY_UNIT: str = "EU"
+
+/// Total `MRCC` v1 categories exported (24 machine `RT_*` types plus `forge_hammer`).
+pub const MI_MRC2_CATEGORY_COUNT: u32 = 25u32
 
 /// Canonical Forge Hammer recipe type slug under `modern_industrialization:`.
 pub const MI_FORGE_HAMMER_TYPE_SLUG: str = "forge_hammer"
@@ -117,6 +120,115 @@ pub fn recipe_type_icon(rt: u8) -> str {
     }
 }
 
+/// Returns the `MLOC2` translation key for machine recipe type `rt` (`0..24`).
+pub fn recipe_type_title_key(rt: u8) -> str {
+    match rt {
+        0u8 => "rei_categories.modern_industrialization.assembler",
+        1u8 => "category.modern_industrialization.blast_furnace",
+        2u8 => "rei_categories.modern_industrialization.centrifuge",
+        3u8 => "rei_categories.modern_industrialization.chemical_reactor",
+        4u8 => "rei_categories.modern_industrialization.coke_oven",
+        5u8 => "rei_categories.modern_industrialization.bronze_compressor",
+        6u8 => "rei_categories.modern_industrialization.bronze_cutting_machine",
+        7u8 => "rei_categories.modern_industrialization.distillation_tower",
+        8u8 => "rei_categories.modern_industrialization.distillery",
+        9u8 => "rei_categories.modern_industrialization.electrolyzer",
+        10u8 => "rei_categories.modern_industrialization.bronze_furnace",
+        11u8 => "rei_categories.modern_industrialization.fusion_reactor",
+        12u8 => "rei_categories.modern_industrialization.heat_exchanger",
+        13u8 => "rei_categories.modern_industrialization.implosion_compressor",
+        14u8 => "rei_categories.modern_industrialization.bronze_macerator",
+        15u8 => "rei_categories.modern_industrialization.bronze_mixer",
+        16u8 => "rei_categories.modern_industrialization.oil_drilling_rig",
+        17u8 => "rei_categories.modern_industrialization.steel_packer",
+        18u8 => "rei_categories.modern_industrialization.polarizer",
+        19u8 => "rei_categories.modern_industrialization.pressurizer",
+        20u8 => "category.modern_industrialization.quarry",
+        21u8 => "rei_categories.modern_industrialization.steel_unpacker",
+        22u8 => "rei_categories.modern_industrialization.vacuum_freezer",
+        23u8 => "rei_categories.modern_industrialization.steel_wiremill",
+        _ => "block.modern_industrialization.forge_hammer",
+    }
+}
+
+/// Returns the `MRCC` v1 viewer layout hint for machine recipe type `rt` (`0..24`).
+pub fn recipe_type_layout(rt: u8) -> str {
+    match rt {
+        2u8 | 3u8 | 4u8 | 6u8 | 7u8 | 8u8 | 9u8 | 11u8 | 12u8 | 15u8 | 16u8 | 19u8 | 22u8 => "fluid_processing",
+        _ => "processing",
+    }
+}
+
+/// Returns the ordered workstation block `xxh64` hashes (all bronze/steel/steam/electric tiers)
+/// for machine recipe type `rt` (`0..24`).
+pub fn recipe_type_workstations(rt: u8) -> Vec<u64> {
+    let ws: Vec<u64> = Vec.with_capacity<u64>(3u64)
+    match rt {
+        0u8 => { ws.push(mi_hash("assembler")) },
+        1u8 => { ws.push(mi_hash("steam_blast_furnace")); ws.push(mi_hash("electric_blast_furnace")) },
+        2u8 => { ws.push(mi_hash("centrifuge")) },
+        3u8 => { ws.push(mi_hash("chemical_reactor")) },
+        4u8 => { ws.push(mi_hash("coke_oven")) },
+        5u8 => { ws.push(mi_hash("bronze_compressor")); ws.push(mi_hash("steel_compressor")); ws.push(mi_hash("electric_compressor")) },
+        6u8 => { ws.push(mi_hash("bronze_cutting_machine")); ws.push(mi_hash("steel_cutting_machine")); ws.push(mi_hash("electric_cutting_machine")) },
+        7u8 => { ws.push(mi_hash("distillation_tower")) },
+        8u8 => { ws.push(mi_hash("distillery")) },
+        9u8 => { ws.push(mi_hash("electrolyzer")) },
+        10u8 => { ws.push(mi_hash("bronze_furnace")); ws.push(mi_hash("steel_furnace")); ws.push(mi_hash("electric_furnace")) },
+        11u8 => { ws.push(mi_hash("fusion_reactor")) },
+        12u8 => { ws.push(mi_hash("heat_exchanger")) },
+        13u8 => { ws.push(mi_hash("implosion_compressor")) },
+        14u8 => { ws.push(mi_hash("bronze_macerator")); ws.push(mi_hash("steel_macerator")); ws.push(mi_hash("electric_macerator")) },
+        15u8 => { ws.push(mi_hash("bronze_mixer")); ws.push(mi_hash("steel_mixer")); ws.push(mi_hash("electric_mixer")) },
+        16u8 => { ws.push(mi_hash("oil_drilling_rig")) },
+        17u8 => { ws.push(mi_hash("steel_packer")); ws.push(mi_hash("electric_packer")) },
+        18u8 => { ws.push(mi_hash("polarizer")) },
+        19u8 => { ws.push(mi_hash("pressurizer")) },
+        20u8 => { ws.push(mi_hash("steam_quarry")); ws.push(mi_hash("electric_quarry")) },
+        21u8 => { ws.push(mi_hash("steel_unpacker")); ws.push(mi_hash("electric_unpacker")) },
+        22u8 => { ws.push(mi_hash("vacuum_freezer")) },
+        23u8 => { ws.push(mi_hash("steel_wiremill")); ws.push(mi_hash("electric_wiremill")) },
+        _ => { ws.push(mi_hash("forge_hammer")) },
+    }
+    ws
+}
+
+/// Builds the deterministic `MRCC` v1 category metadata chunk covering all 24 MI
+/// machine recipe types and `modern_industrialization:forge_hammer` (`energy_unit: "EU"`).
+pub fn build_recipe_categories_mrcc() -> Vec<u8> {
+    let b: datapack.RecipeCategoryBuilder = datapack.RecipeCategoryBuilder.new()
+    let fh_def: datapack.RecipeCategoryDef = datapack.RecipeCategoryDef.new(
+        "modern_industrialization:forge_hammer",
+        "block.modern_industrialization.forge_hammer",
+    )
+    fh_def.title = "Forge Hammer"
+    fh_def.icon = "modern_industrialization:forge_hammer"
+    fh_def.layout = "processing"
+    fh_def.energy_unit = MI_MRC2_ENERGY_UNIT
+    fh_def.sort_order = 0i32
+    fh_def.workstations.push(mi_hash("forge_hammer"))
+    let _fh_ok: bool = b.add(fh_def)
+
+    let t: u64 = 0u64
+    while t < RT_COUNT {
+        let rt: u8 = t.to_u8()
+        let slug: str = recipe_type_slug(rt)
+        let def: datapack.RecipeCategoryDef = datapack.RecipeCategoryDef.new(
+            "modern_industrialization:${slug}",
+            recipe_type_title_key(rt),
+        )
+        def.title = recipe_type_title(rt)
+        def.icon = recipe_type_icon(rt)
+        def.layout = recipe_type_layout(rt)
+        def.energy_unit = MI_MRC2_ENERGY_UNIT
+        def.sort_order = ((t + 1u64) * 10u64).to_i32()
+        def.workstations = recipe_type_workstations(rt)
+        let _ok: bool = b.add(def)
+        t += 1u64
+    }
+    b.finish()
+}
+
 @derive(Copy, Eq)
 priv struct Mrc2StageRef {
     pub id_hash: u64
@@ -157,19 +269,6 @@ priv fn mrc2_bps_to_q16(bps: u16) -> u16 {
         } else {
             q.to_u16()
         }
-    }
-}
-
-@budget(max_heap_allocs: 0)
-priv fn mrc2_total_fe_u32(total_eu: i64) -> u32 {
-    if total_eu <= 0i64 {
-        return 0u32
-    }
-    let max_eu: i64 = 0xFFFF_FFFFi64 / MI_MRC2_DEFAULT_FE_PER_EU
-    if total_eu > max_eu {
-        0xFFFF_FFFFu32
-    } else {
-        (total_eu * MI_MRC2_DEFAULT_FE_PER_EU).to_u32()
     }
 }
 
@@ -280,7 +379,7 @@ priv fn mrc2_write_machine_payload(
     slug: str,
     local_idx: u32,
     total_eu: i64,
-    total_fe: u32,
+    eu_per_tick: u32,
 ) {
     payload.push_str("{\"type\":\"modern_industrialization:")
     payload.push_str(slug)
@@ -298,8 +397,8 @@ priv fn mrc2_write_machine_payload(
     payload.push_u64(if r.duration > 0i64 { r.duration.to_u64() } else { 0u64 })
     payload.push_str(",\"total_eu\":")
     payload.push_u64(if total_eu > 0i64 { total_eu.to_u64() } else { 0u64 })
-    payload.push_str(",\"energy\":")
-    payload.push_u64(total_fe.to_u64())
+    payload.push_str(",\"energy_per_tick\":")
+    payload.push_u64(eu_per_tick.to_u64())
 
     // Preserve fractional input consumption probabilities (e.g. quarry/oil-rig drills).
     let has_frac_in: bool = false
@@ -493,9 +592,11 @@ pub fn build_recipe_graph_mrc2_from(rb: RecipeBook) -> Vec<u8> {
                 k += 1u64
             }
             let total_eu: i64 = recipe_total_eu(r)
-            let total_fe: u32 = mrc2_total_fe_u32(total_eu)
-            mrc2_write_machine_payload(mut payload, rb, r, slug, rf.local_idx, total_eu, total_fe)
+            let eu_per_tick: u32 = mrc2_clamp_u32(r.eu)
+            mrc2_write_machine_payload(mut payload, rb, r, slug, rf.local_idx, total_eu, eu_per_tick)
             let p_len: u32 = (payload.len() - p_off.to_u64()).to_u32()
+            let rflags: u8 = datapack.REC_FLAG_HAS_PAYLOAD
+                | (if eu_per_tick > 0u32 { datapack.REC_FLAG_ENERGY_PER_TICK } else { 0u8 })
             recs.push(datapack.RecipeRecord {
                 recipe_id_hash: rf.id_hash,
                 type_hash: prim.id_hash(MI_NS, slug),
@@ -503,14 +604,14 @@ pub fn build_recipe_graph_mrc2_from(rb: RecipeBook) -> Vec<u8> {
                 out_off: out_off,
                 shaped_idx: datapack.NO_SHAPED_PATTERN,
                 duration_ticks: mrc2_clamp_u32(r.duration),
-                energy_cost: total_fe,
+                energy_cost: eu_per_tick,
                 exp_bits: 0u32,
                 payload_off: p_off,
                 payload_len: p_len,
                 kind: custom_kind,
                 in_len: sidx,
                 out_len: olen,
-                flags: datapack.REC_FLAG_HAS_PAYLOAD,
+                flags: rflags,
                 group_hash_lo: 0u32,
             })
         }
@@ -624,7 +725,12 @@ pub fn build_recipe_graph_mrc2_from(rb: RecipeBook) -> Vec<u8> {
     if pln > 0u64 {
         out.push_bytes(payload.view_of())
     }
-    std.bytes.Bytes.into_vec(move out)
+    let base: Vec<u8> = std.bytes.Bytes.into_vec(move out)
+    let mrcc: Vec<u8> = build_recipe_categories_mrcc()
+    match datapack.mrcp2_attach_categories(base.view_of(), mrcc.view_of()) {
+        .Some(attached) => attached,
+        .None => base,
+    }
 }
 
 /// Builds the deterministic compact `MRC2` recipe graph for all 2,074 MI
