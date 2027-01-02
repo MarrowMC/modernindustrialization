@@ -1009,3 +1009,176 @@ test "issue_10_locked_output_preserves_recipe_result" {
     assert mw.machines[2u64].items[0u64].stack.item_hash == mi_hash("coke") && mw.machines[2u64].items[0u64].stack.count == 1u32
     assert mw.machines[4u64].fluids[0u64].fluid_hash == cat.h_creosote && mw.machines[4u64].fluids[0u64].amount > 0i64
 }
+
+test "mrc2_recipe_graph_export_counts_fidelity_and_determinism" {
+    let rb: RecipeBook = build_recipe_book()
+    let mrcp_a: Vec<u8> = build_recipe_graph_mrc2_from(rb)
+    let mrcp_b: Vec<u8> = build_recipe_graph_mrc2()
+    let raw: [u8] = mrcp_a.view_of()
+
+    // Valid compact 64-byte-header MRC2 and byte-for-byte deterministic.
+    assert datapack.verify_mrcp2(raw)
+    assert std.bytes.eq(raw, mrcp_b.view_of())
+    assert std.bytes.load_u32_le(raw, 0u64) == datapack.MRCP2_MAGIC
+    assert std.bytes.load_u32_le(raw, 4u64) == datapack.MRCP2_VERSION
+    assert std.bytes.load_u32_le(raw, 56u64).to_u64() == datapack.MRCP2_HEADER_BYTES
+    assert datapack.mrcp2_mc_code(raw) == wire.MC_26_4_1
+    assert (datapack.mrcp2_flags(raw) & datapack.MRCP2_FLAG_HAS_PAYLOADS) != 0u32
+
+    let expected_total: u32 = (MI_MACHINE_RECIPE_ROWS + MI_FORGE_HAMMER_ROWS).to_u32()
+    assert expected_total == 2255u32
+    assert datapack.mrcp2_recipe_count(raw) == expected_total
+
+    // Per-type counts, strict ascending IDs, payloads, catalysts, fractional outputs, and fluids.
+    let type_hashes: [u64; 24] = [0u64; 24]
+    let type_seen: [u32; 24] = [0u32; 24]
+    let t: u64 = 0u64
+    while t < RT_COUNT {
+        type_hashes[t] = prim.id_hash(MI_NS, recipe_type_slug(t.to_u8()))
+        t += 1u64
+    }
+    let fh_th: u64 = prim.id_hash(MI_NS, MI_FORGE_HAMMER_TYPE_SLUG)
+    let fh_tools: u64 = prim.id_hash(MI_NS, "forge_hammer_tools")
+    let fh_seen: u32 = 0u32
+    let fh_no_tool: u32 = 0u32
+    let fh_with_tool: u32 = 0u32
+    let mach_catalysts: u32 = 0u32
+    let frac_outs: u32 = 0u32
+    let fluid_ins: u32 = 0u32
+    let fluid_outs: u32 = 0u32
+    let frac_in_payloads: u32 = 0u32
+    let saw_boosted_diesel: bool = false
+    let saw_raw_copper_mac: bool = false
+    let h_diesel: u64 = mi_hash("diesel")
+    let h_ether: u64 = mi_hash("diethyl_ether")
+    let h_boosted: u64 = mi_hash("boosted_diesel")
+    let h_raw_copper_tag: u64 = full_hash("c:raw_materials/copper")
+    let h_copper_dust: u64 = mi_hash("copper_dust")
+    let h_creosote_tag: u64 = full_hash("c:creosote")
+    let custom_kind: u8 = datapack.recipe_kind_code(.Custom)
+    let k_item: u8 = datapack.atom_kind_code(.Item)
+    let k_tag: u8 = datapack.atom_kind_code(.Tag)
+    let k_fluid: u8 = datapack.atom_kind_code(.Fluid)
+    let prev_id: u64 = 0u64
+
+    let ri: u32 = 0u32
+    while ri < expected_total {
+        let .Some(rec) = datapack.mrcp2_recipe_at(raw, ri) else { assert false; return }
+        if ri > 0u32 { assert rec.recipe_id_hash > prev_id }
+        prev_id = rec.recipe_id_hash
+        assert rec.kind == custom_kind
+        assert rec.shaped_idx == datapack.NO_SHAPED_PATTERN
+        assert (rec.flags & datapack.REC_FLAG_HAS_PAYLOAD) != 0u8
+        assert rec.payload_len > 0u32
+        let .Some(pbytes) = datapack.mrcp2_payload(raw, rec) else { assert false; return }
+        let .Ok { value: pstr } = (try std.text.from_utf8_slice(pbytes)) else { assert false; return }
+        assert pstr.contains("\"type\":\"modern_industrialization:")
+        assert pstr.contains("\"title\":\"")
+        assert pstr.contains("\"icon\":\"modern_industrialization:")
+        if pstr.contains("\"input_prob_bps\":[") { frac_in_payloads += 1u32 }
+
+        if rec.type_hash == fh_th {
+            fh_seen += 1u32
+            assert rec.duration_ticks == 0u32 && rec.energy_cost == 0u32
+            assert rec.out_len == 1u8
+            assert pstr.contains("\"damage\":")
+            if rec.in_len == 1u8 {
+                fh_no_tool += 1u32
+            } else {
+                assert rec.in_len == 2u8
+                let .Some(sl1) = datapack.mrcp2_slot_at(raw, rec.in_off + 1u32) else { assert false; return }
+                let .Some(at1) = datapack.mrcp2_atom_at(raw, sl1.atom_off) else { assert false; return }
+                assert at1.id_hash == fh_tools && at1.kind == k_tag && at1.count == 1u32
+                assert (at1.flags & datapack.ATOM_FLAG_CATALYST) != 0u8
+                fh_with_tool += 1u32
+            }
+        } else {
+            let matched_t: bool = false
+            let ti: u64 = 0u64
+            while ti < RT_COUNT {
+                if rec.type_hash == type_hashes[ti] {
+                    type_seen[ti] += 1u32
+                    matched_t = true
+                }
+                ti += 1u64
+            }
+            assert matched_t
+            assert rec.duration_ticks > 0u32 && rec.energy_cost > 0u32
+            assert pstr.contains("\"eu\":") && pstr.contains("\"duration\":") && pstr.contains("\"total_eu\":")
+            let si: u32 = 0u32
+            while si < rec.in_len.to_u32() {
+                let .Some(sl) = datapack.mrcp2_slot_at(raw, rec.in_off + si) else { assert false; return }
+                assert sl.atom_len == 1u16 && sl.slot_index == si.to_u8()
+                let .Some(at) = datapack.mrcp2_atom_at(raw, sl.atom_off) else { assert false; return }
+                if (at.flags & datapack.ATOM_FLAG_CATALYST) != 0u8 { mach_catalysts += 1u32 }
+                if at.kind == k_fluid { fluid_ins += 1u32 }
+                si += 1u32
+            }
+            let oi: u32 = 0u32
+            while oi < rec.out_len.to_u32() {
+                let .Some(o) = datapack.mrcp2_output_at(raw, rec.out_off + oi) else { assert false; return }
+                if o.chance_q16 > 0u16 && o.chance_q16 < datapack.CHANCE_FULL_Q16 { frac_outs += 1u32 }
+                if o.kind == k_fluid { fluid_outs += 1u32 }
+                oi += 1u32
+            }
+            // Spot-check mixer: diesel 1000 mB + diethyl_ether 250 mB -> boosted_diesel 1200 mB (12 EU/t, 300 t).
+            if rec.type_hash == type_hashes[RT_MIXER.to_u64()] && rec.in_len == 2u8 && rec.out_len == 1u8 {
+                let .Some(s0) = datapack.mrcp2_slot_at(raw, rec.in_off) else { assert false; return }
+                let .Some(s1) = datapack.mrcp2_slot_at(raw, rec.in_off + 1u32) else { assert false; return }
+                let .Some(a0) = datapack.mrcp2_atom_at(raw, s0.atom_off) else { assert false; return }
+                let .Some(a1) = datapack.mrcp2_atom_at(raw, s1.atom_off) else { assert false; return }
+                let .Some(o0) = datapack.mrcp2_output_at(raw, rec.out_off) else { assert false; return }
+                if a0.id_hash == h_diesel && a1.id_hash == h_ether && o0.id_hash == h_boosted {
+                    assert a0.kind == k_fluid && a0.count == 1000u32
+                    assert a1.kind == k_fluid && a1.count == 250u32
+                    assert o0.kind == k_fluid && o0.count == 1200u32 && o0.chance_q16 == datapack.CHANCE_FULL_Q16
+                    assert rec.duration_ticks == 300u32 && rec.energy_cost == 36000u32
+                    saw_boosted_diesel = true
+                }
+            }
+            // Spot-check macerator: #c:raw_materials/copper -> copper_dust x1 (100%) + x1 (50%).
+            if rec.type_hash == type_hashes[RT_MACERATOR.to_u64()] && rec.in_len == 1u8 && rec.out_len == 2u8 {
+                let .Some(s0) = datapack.mrcp2_slot_at(raw, rec.in_off) else { assert false; return }
+                let .Some(a0) = datapack.mrcp2_atom_at(raw, s0.atom_off) else { assert false; return }
+                let .Some(o0) = datapack.mrcp2_output_at(raw, rec.out_off) else { assert false; return }
+                let .Some(o1) = datapack.mrcp2_output_at(raw, rec.out_off + 1u32) else { assert false; return }
+                if a0.id_hash == h_raw_copper_tag && o0.id_hash == h_copper_dust {
+                    assert a0.kind == k_tag && a0.count == 1u32
+                    assert o0.kind == k_item && o0.count == 1u32 && o0.chance_q16 == datapack.CHANCE_FULL_Q16
+                    assert o1.kind == k_item && o1.count == 1u32 && o1.chance_q16 == 32768u16
+                    assert rec.duration_ticks == 50u32 && rec.energy_cost == 1000u32
+                    saw_raw_copper_mac = true
+                }
+            }
+        }
+        ri += 1u32
+    }
+
+    t = 0u64
+    while t < RT_COUNT {
+        assert type_seen[t] == rb.type_len[t]
+        t += 1u64
+    }
+    assert fh_seen == 181u32 && fh_no_tool > 0u32 && fh_with_tool > 0u32
+    assert mach_catalysts == 131u32
+    assert frac_outs == 75u32
+    assert frac_in_payloads == 9u32
+    assert fluid_ins > 0u32 && fluid_outs > 0u32
+    assert saw_boosted_diesel && saw_raw_copper_mac
+
+    // Reverse CSR lookups (including #c:creosote fluid tag and #modern_industrialization:forge_hammer_tools).
+    assert datapack.mrcp2_recipes_for_output_count(raw, h_boosted) >= 2u32
+    assert datapack.mrcp2_recipes_for_input_count(raw, h_creosote_tag) == 3u32
+    assert datapack.mrcp2_recipes_for_input_count(raw, fh_tools) == fh_with_tool
+
+    // Companion .clot builder carries both MCNT (slot 10) and MRC2 (slot 11) deterministically.
+    let clot_a: Vec<u8> = build_modernindustrialization_mcnt_clot()
+    let clot_b: Vec<u8> = build_modernindustrialization_mcnt_clot()
+    assert std.bytes.eq(clot_a.view_of(), clot_b.view_of())
+    assert pack.verify_header(clot_a.view_of()) is .Ok { .. }
+    assert pack.verify_digest(clot_a.view_of()) is .Ok { .. }
+    let mcnt: Vec<u8> = build_content_defs()
+    assert std.bytes.eq(pack.section_slice(clot_a.view_of(), pack.SECT_CONTENT_DEFS), mcnt.view_of())
+    assert pack.section_elem_count(clot_a.view_of(), pack.SECT_RECIPE_GRAPH) == expected_total
+    assert std.bytes.eq(pack.section_slice(clot_a.view_of(), pack.SECT_RECIPE_GRAPH), raw)
+}
