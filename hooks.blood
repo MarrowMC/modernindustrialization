@@ -81,6 +81,8 @@ pub struct MiLiveState {
     pub ports: Vec<MiPortEp>
     /// Worldgen block-state cache.
     pub wg: WgCache
+    /// Reusable worldgen snapshot and batch-write scratch buffers.
+    pub wg_sc: WgScratch
     /// GPU render cache.
     pub render: MiRenderCache
     /// Session-only active container screen.
@@ -145,6 +147,7 @@ priv fn new_anchor() -> MiAnchor {
         pipe_sc: PipeScratch.new(),
         ports: Vec.new<MiPortEp>(),
         wg: WgCache.empty(),
+        wg_sc: WgScratch.new(),
         render: MiRenderCache.new(),
         screen: MiScreenSession.closed(),
         next_session: 1u32,
@@ -3187,7 +3190,7 @@ pub fn on_chunk_gen() needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, 
 }
 
 priv fn hk_on_chunk_gen(mut st: MiLiveState, ev: marrow.EventContext) needs { marrow.Core, marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
-    let _ = wg_generate_chunk(mut st.wg, st.cat, 0x4D49_5345_4544u64, ev.dim, ev.cx, ev.cz)
+    let _ = wg_generate_chunk_with_scratch(mut st.wg, mut st.wg_sc, st.cat, marrow.Core.rng_seed(), ev.dim, ev.cx, ev.cz)
 }
 
 /// Server-side `NetC2s` receiver (strictly bounded and rate-limited).

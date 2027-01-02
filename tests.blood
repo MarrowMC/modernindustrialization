@@ -1182,3 +1182,86 @@ test "mrc2_recipe_graph_export_counts_fidelity_and_determinism" {
     assert pack.section_elem_count(clot_a.view_of(), pack.SECT_RECIPE_GRAPH) == expected_total
     assert std.bytes.eq(pack.section_slice(clot_a.view_of(), pack.SECT_RECIPE_GRAPH), raw)
 }
+
+priv fn mi_t16_setup_sim(mcnt: [u8], seed: u64, loaded: bool) -> std.sync.Shared<std.sync.Mutex<marrow.SimState>> {
+    let s = marrow.sim_new()
+    let cp: Vec<u8> = Vec.with_capacity<u8>(mcnt.len())
+    let i: u64 = 0u64
+    while i < mcnt.len() { cp.push(mcnt[i]); i += 1u64 }
+    marrow.sim_set_content_pack(s, move cp)
+    let no_boxes: [f32; 0] = []
+    marrow.sim_register_block_state(s, 1u32, "minecraft:stone", true, 0u32, 1.5f32, no_boxes)
+    marrow.sim_register_block_state(s, 2u32, "minecraft:deepslate[axis=y]", true, 0u32, 3.0f32, no_boxes)
+    std.sync.Shared.with_mutex<marrow.SimState, ()>(s, |mut st: marrow.SimState| { st.rng_seed = seed })
+    marrow.sim_set_chunk_loaded(s, 0i32, 0i32, 0i32, loaded)
+    provide { marrow.SimHost(s) } {
+        let y: i32 = -16i32
+        while y <= 31i32 {
+            let sid: u32 = if y < 0i32 { 2u32 } else { 1u32 }
+            let z: i32 = 0i32
+            while z < 16i32 {
+                let x: i32 = 0i32
+                while x < 16i32 {
+                    marrow.WorldWrite.set_block(0i32, x, y, z, sid)
+                    x += 1i32
+                }
+                z += 1i32
+            }
+            y += 1i32
+        }
+    }
+    s
+}
+
+priv fn mi_t16_run_cg(s: std.sync.Shared<std.sync.Mutex<marrow.SimState>>) {
+    let ev: marrow.EventContext = marrow.event_context_empty()
+    ev.hook_id = 7u16; ev.dim = 0i32; ev.cx = 0i32; ev.cz = 0i32
+    marrow.sim_set_event_context(s, ev)
+    provide { marrow.SimHost(s) } {
+        on_init()
+        on_world_load()
+        on_chunk_gen()
+        on_shutdown()
+    }
+}
+
+test "issue_16_on_chunk_gen_snapshot_parity_and_live_world_seed" {
+    let mcnt: Vec<u8> = build_content_defs()
+    let seed_a: u64 = 0x1111_2222_3333_4444u64
+    let seed_b: u64 = 0x9999_8888_7777_6666u64
+    let sim_snap = mi_t16_setup_sim(mcnt.view_of(), seed_a, true)
+    defer marrow.sim_close(move sim_snap)
+    let sim_fb = mi_t16_setup_sim(mcnt.view_of(), seed_a, false)
+    defer marrow.sim_close(move sim_fb)
+    let sim_other = mi_t16_setup_sim(mcnt.view_of(), seed_b, true)
+    defer marrow.sim_close(move sim_other)
+
+    mi_t16_run_cg(sim_snap)
+    mi_t16_run_cg(sim_fb)
+    mi_t16_run_cg(sim_other)
+
+    let ores_a: u32 = 0u32
+    let diffs_ab: u32 = 0u32
+    let y: i32 = -16i32
+    while y <= 31i32 {
+        let z: i32 = 0i32
+        while z < 16i32 {
+            let x: i32 = 0i32
+            while x < 16i32 {
+                let va: u32 = provide { marrow.SimHost(sim_snap) } { marrow.WorldRead.get_block(0i32, x, y, z) }
+                let vf: u32 = provide { marrow.SimHost(sim_fb) } { marrow.WorldRead.get_block(0i32, x, y, z) }
+                let vb: u32 = provide { marrow.SimHost(sim_other) } { marrow.WorldRead.get_block(0i32, x, y, z) }
+                // Snapshot path matches fallback path bit-for-bit.
+                assert va == vf
+                if (va & marrow.MOD_BLOCK_STATE_BIT) != 0u32 { ores_a += 1u32 }
+                if va != vb { diffs_ab += 1u32 }
+                x += 1i32
+            }
+            z += 1i32
+        }
+        y += 1i32
+    }
+    assert ores_a > 0u32
+    // Different Core.rng_seed() values must produce different ore layouts.
+    assert diffs_ab > 0u32
+}
