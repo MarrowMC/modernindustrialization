@@ -86,13 +86,119 @@ priv fn is_deepslate(c: WgCache, sid: u32) -> bool {
     sid != 0u32 && (sid == c.deepslate || sid == c.tuff)
 }
 
+/// Number of Overworld sections covering MI's ore range (`Y = -64..=256`, `sy = -4..=16`).
+priv const WG_SEC_COUNT: u64 = 21u64
+/// `u64` words for the per-chunk placed-voxel bitset (`21 * 4096 / 64`).
+priv const WG_PLACED_WORDS: u64 = 1344u64
+/// Initial reusable `MCS1` snapshot buffer size (64 KiB).
+priv const WG_SNAP_INIT_BYTES: u64 = 65536u64
+
+/// Reusable per-world scratch buffers for `wg_generate_chunk_with_scratch`.
+pub struct WgScratch {
+    priv snap_buf: Vec<u8>
+    priv placed_bits: Vec<u64>
+    priv placed_words: Vec<u16>
+    priv write_coords: Vec<i32>
+    priv write_states: Vec<u32>
+}
+
+/// Returns empty lazily-allocated `WgScratch` buffers.
+pub fn WgScratch.new() -> WgScratch {
+    WgScratch {
+        snap_buf: Vec.new<u8>(),
+        placed_bits: Vec.new<u64>(),
+        placed_words: Vec.new<u16>(),
+        write_coords: Vec.new<i32>(),
+        write_states: Vec.new<u32>(),
+    }
+}
+
+priv struct WgChunkView {
+    priv has_snap: bool
+    priv snap_len: u64
+    priv top_y: i32
+    priv secs: [Option<marrow.Mcs1Section>; 21]
+}
+
+priv fn wg_load_chunk_view(dim: i32, cx: i32, cz: i32, mut buf: Vec<u8>) -> WgChunkView needs { marrow.WorldRead } {
+    let empty_secs: [Option<marrow.Mcs1Section>; 21] = [.None; 21]
+    let flags: u32 = marrow.CHUNK_SNAPSHOT_NO_LIGHT | marrow.CHUNK_SNAPSHOT_NO_BIOMES
+    if buf.len() < WG_SNAP_INIT_BYTES {
+        buf = Vec.filled<u8>(WG_SNAP_INIT_BYTES, 0u8)
+    }
+    let need: i64 = marrow.WorldRead.chunk_snapshot(dim, cx, cz, flags, mut buf.view_of_mut())
+    if need <= 0i64 || need.to_u64() > marrow.CHUNK_SNAPSHOT_MAX_BYTES {
+        return WgChunkView { has_snap: false, snap_len: 0u64, top_y: 256i32, secs: empty_secs }
+    }
+    let got: u64 = need.to_u64()
+    if got > buf.len() {
+        buf = Vec.filled<u8>(got, 0u8)
+        let need2: i64 = marrow.WorldRead.chunk_snapshot(dim, cx, cz, flags, mut buf.view_of_mut())
+        if need2 <= 0i64 || need2.to_u64() > buf.len() {
+            return WgChunkView { has_snap: false, snap_len: 0u64, top_y: 256i32, secs: empty_secs }
+        }
+        got = need2.to_u64()
+    }
+    let raw: [u8] = buf.view_of()[0u64..got]
+    let .Ok(rd) = marrow.Mcs1Reader.open(raw) else {
+        return WgChunkView { has_snap: false, snap_len: 0u64, top_y: 256i32, secs: empty_secs }
+    }
+    let secs: [Option<marrow.Mcs1Section>; 21] = [.None; 21]
+    let top_y: i32 = -65i32
+    loop {
+        match rd.next_section(raw) {
+            .Ok(.Some(sec)) => {
+                let sy: i32 = sec.sy.to_i32()
+                if sy >= -4i32 && sy <= 16i32 {
+                    let is_air: bool = sec.is_uniform() && (sec.palette_entry(raw, 0u16) ?? 0u32) == 0u32
+                    if !is_air {
+                        secs[(sy + 4i32).to_u64()] = .Some(sec)
+                        let hi: i32 = (sy + 1i32) * 16i32 - 1i32
+                        if hi > top_y { top_y = hi }
+                    }
+                }
+            },
+            _ => break,
+        }
+    }
+    WgChunkView { has_snap: true, snap_len: got, top_y: top_y, secs: secs }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn wg_snap_state(cv: WgChunkView, raw: [u8], lx: u32, y: i32, lz: u32) -> u32 {
+    if y < -64i32 || y > cv.top_y { return 0u32 }
+    let ry: u32 = (y + 64i32).to_u32()
+    let si: u64 = (ry >> 4u32).to_u64()
+    if si >= WG_SEC_COUNT { return 0u32 }
+    match cv.secs[si] {
+        .Some(sec) => sec.state_at(raw, lx, ry & 15u32, lz) ?? 0u32,
+        .None => 0u32,
+    }
+}
+
 /// Generates all 10 MI ore pairs inside Overworld chunk `(cx, cz)` and returns blocks placed.
 pub fn wg_generate_chunk(mut c: WgCache, cat: MiCatalog, world_seed: u64, dim: i32, cx: i32, cz: i32) -> u32 needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
+    let sc: WgScratch = WgScratch.new()
+    wg_generate_chunk_with_scratch(mut c, mut sc, cat, world_seed, dim, cx, cz)
+}
+
+/// Generates all 10 MI ore pairs inside Overworld chunk `(cx, cz)` using one batched
+/// `WorldRead.chunk_snapshot` (`NO_LIGHT | NO_BIOMES`) and one batched `WorldWrite.set_blocks`
+/// call, reusing `sc` across chunks. Falls back to `WorldRead.get_block` when the chunk is not
+/// loaded in the snapshot mirror (for example, sparse `SimHost` tests).
+pub fn wg_generate_chunk_with_scratch(mut c: WgCache, mut sc: WgScratch, cat: MiCatalog, world_seed: u64, dim: i32, cx: i32, cz: i32) -> u32 needs { marrow.WorldRead, marrow.WorldWrite, marrow.Data } {
     if dim != 0i32 { return 0u32 }
     wg_ensure(mut c, cat)
+    let cv: WgChunkView = wg_load_chunk_view(dim, cx, cz, mut sc.snap_buf)
+    if cv.has_snap && cv.top_y < -64i32 { return 0u32 }
+    if sc.placed_bits.len() < WG_PLACED_WORDS {
+        sc.placed_bits = Vec.filled<u64>(WG_PLACED_WORDS, 0u64)
+    }
+    sc.write_coords.clear()
+    sc.write_states.clear()
+    let raw: [u8] = if cv.has_snap { sc.snap_buf.view_of()[0u64..cv.snap_len] } else { sc.snap_buf.view_of()[0u64..0u64] }
     let bx: i32 = cx * 16i32
     let bz: i32 = cz * 16i32
-    let placed: u32 = 0u32
     let oi: u64 = 0u64
     while oi < 10u64 && oi < cat.ores.len() {
         let s_ore: u32 = c.stone_ores[oi]
@@ -107,31 +213,71 @@ pub fn wg_generate_chunk(mut c: WgCache, cat: MiCatalog, world_seed: u64, dim: i
                 let pz: i32 = bz + (rng.next_u64() % 16u64).to_i32()
                 let py: i32 = -64i32 + (rng.next_u64() % span).to_i32()
                 let st: u32 = 0u32
-                while st < spec.size {
-                    if px >= bx && px < bx + 16i32 && pz >= bz && pz < bz + 16i32 && py >= -64i32 && py <= spec.max_y {
-                        let cur: u32 = marrow.WorldRead.get_block(dim, px, py, pz)
-                        if s_ore != 0u32 && is_stone(c, cur) {
-                            marrow.WorldWrite.set_block(dim, px, py, pz, s_ore)
-                            placed += 1u32
-                        } else if d_ore != 0u32 && is_deepslate(c, cur) {
-                            marrow.WorldWrite.set_block(dim, px, py, pz, d_ore)
-                            placed += 1u32
+                if cv.has_snap && py - spec.size.to_i32() > cv.top_y {
+                    // Entire random walk stays in pure-air sections; keep RNG stream identical.
+                    while st < spec.size {
+                        let _ = rng.next_u64()
+                        st += 1u32
+                    }
+                } else {
+                    while st < spec.size {
+                        if px >= bx && px < bx + 16i32 && pz >= bz && pz < bz + 16i32
+                            && py >= -64i32 && py <= spec.max_y
+                            && (!cv.has_snap || py <= cv.top_y)
+                        {
+                            let lx: u32 = (px - bx).to_u32()
+                            let lz: u32 = (pz - bz).to_u32()
+                            let bi: u64 = ((py + 64i32).to_u64() << 8u64) | (lz.to_u64() << 4u64) | lx.to_u64()
+                            let wi: u64 = bi >> 6u64
+                            let bm: u64 = 1u64 << (bi & 63u64)
+                            if (sc.placed_bits[wi] & bm) == 0u64 {
+                                let cur: u32 = if cv.has_snap {
+                                    wg_snap_state(cv, raw, lx, py, lz)
+                                } else {
+                                    marrow.WorldRead.get_block(dim, px, py, pz)
+                                }
+                                let out_sid: u32 = if s_ore != 0u32 && is_stone(c, cur) {
+                                    s_ore
+                                } else if d_ore != 0u32 && is_deepslate(c, cur) {
+                                    d_ore
+                                } else {
+                                    0u32
+                                }
+                                if out_sid != 0u32 {
+                                    if sc.placed_bits[wi] == 0u64 { sc.placed_words.push(wi.to_u16()) }
+                                    sc.placed_bits[wi] = sc.placed_bits[wi] | bm
+                                    sc.write_coords.push(px)
+                                    sc.write_coords.push(py)
+                                    sc.write_coords.push(pz)
+                                    sc.write_states.push(out_sid)
+                                }
+                            }
                         }
+                        match rng.next_u64() % 6u64 {
+                            0u64 => { px += 1i32 },
+                            1u64 => { px -= 1i32 },
+                            2u64 => { py += 1i32 },
+                            3u64 => { py -= 1i32 },
+                            4u64 => { pz += 1i32 },
+                            _ => { pz -= 1i32 },
+                        }
+                        st += 1u32
                     }
-                    match rng.next_u64() % 6u64 {
-                        0u64 => { px += 1i32 },
-                        1u64 => { px -= 1i32 },
-                        2u64 => { py += 1i32 },
-                        3u64 => { py -= 1i32 },
-                        4u64 => { pz += 1i32 },
-                        _ => { pz -= 1i32 },
-                    }
-                    st += 1u32
                 }
                 vi += 1u32
             }
         }
         oi += 1u64
     }
-    placed
+    let ci: u64 = 0u64
+    while ci < sc.placed_words.len() {
+        sc.placed_bits[sc.placed_words[ci].to_u64()] = 0u64
+        ci += 1u64
+    }
+    sc.placed_words.clear()
+    if sc.write_states.is_empty() {
+        0u32
+    } else {
+        marrow.WorldWrite.set_blocks(dim, sc.write_coords.view_of(), sc.write_states.view_of())
+    }
 }
